@@ -323,9 +323,11 @@ function setReceiptEditing(receipt = null) {
   document.querySelector("#receipt-cancel-edit").hidden = !receipt;
   receiptImageInput.disabled = false;
   receiptImageInput.value = "";
-  document.querySelector("#receipt-image-label").textContent = hasAttachment
-    ? "Replace receipt attachment (optional)"
-    : "Receipt attachment (optional)";
+  receiptImageInput.required = !hasAttachment;
+  document.querySelector("#receipt-image-label").firstChild.textContent = hasAttachment
+    ? "Replace receipt attachment "
+    : "Receipt attachment ";
+  document.querySelector("#receipt-image-required").hidden = hasAttachment;
   const currentImage = document.querySelector("#receipt-image-current");
   currentImage.hidden = !hasAttachment;
   currentImage.textContent = hasAttachment

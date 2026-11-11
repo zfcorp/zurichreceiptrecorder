@@ -68,7 +68,9 @@ test("homepage redirects to the static app shell", async () => {
   const response = await fetch(new URL(redirect.headers.get("location"), baseUrl));
   assert.equal(response.status, 200);
   assert.match(response.headers.get("content-type"), /text\/html/);
-  assert.match(await response.text(), /Zurich Finance Corporation/);
+  const html = await response.text();
+  assert.match(html, /Zurich Finance Corporation/);
+  assert.match(html, /id="receipt-image"[^>]*required/);
 });
 
 after(async () => {
