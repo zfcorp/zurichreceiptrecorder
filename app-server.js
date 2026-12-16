@@ -854,6 +854,21 @@ function encodeSharePointSharingUrl(shareUrl) {
   return `u!${encoded}`;
 }
 
+function getGraphTokenDiagnostics(accessToken) {
+  try {
+    const payload = accessToken.split(".")[1];
+    if (!payload) return { appId: "", scopes: [] };
+    const claims = JSON.parse(Buffer.from(payload, "base64url").toString("utf8"));
+    return {
+      appId: typeof claims.azp === "string" ? claims.azp :
+        typeof claims.appid === "string" ? claims.appid : "",
+      scopes: typeof claims.scp === "string" ? claims.scp.split(/\s+/).filter(Boolean) : []
+    };
+  } catch {
+    return { appId: "", scopes: [] };
+  }
+}
+
 async function resolveVisitationFolder(userId = null, accountEmail = null, { verify = true } = {}) {
   const settings = await getVisitationSettings();
   if (!settings.share_url) {
@@ -875,6 +890,9 @@ async function resolveVisitationFolder(userId = null, accountEmail = null, { ver
     }
   }
   const sharePath = `/shares/${encodeURIComponent(encodeSharePointSharingUrl(settings.share_url))}`;
+  const tokenDiagnostics = getGraphTokenDiagnostics(
+    await getVisitationAccessToken(userId, accountEmail)
+  );
   const redemption = await visitationGraphRequest(
     sharePath,
     { headers: { Prefer: "redeemSharingLink" } },
@@ -885,7 +903,9 @@ async function resolveVisitationFolder(userId = null, accountEmail = null, { ver
   const graphFailure = (response, result, action) => {
     const graphDetails = [
       result.error?.code ? `Graph code ${result.error.code}` : "",
-      response.headers.get("request-id") ? `request ID ${response.headers.get("request-id")}` : ""
+      response.headers.get("request-id") ? `request ID ${response.headers.get("request-id")}` : "",
+      tokenDiagnostics.appId ? `Entra app ID ${tokenDiagnostics.appId}` : "",
+      tokenDiagnostics.scopes.length ? `Graph scopes ${tokenDiagnostics.scopes.join(" ")}` : ""
     ].filter(Boolean);
     return imageInputError(
       `${action} (HTTP ${response.status}${graphDetails.length ? `; ${graphDetails.join("; ")}` : ""}): ${result.error?.message || "Microsoft did not return a valid folder."}`,

@@ -1511,12 +1511,17 @@ test("organization assignments scope receipts and visitations and tag new receip
     VALUES (?, ?)
     ON CONFLICT (user_id) DO UPDATE SET account_email = excluded.account_email
   `).run(readerId, uploadAccount);
+  const graphTokenPayload = Buffer.from(JSON.stringify({
+    azp: "visitation-test-client",
+    scp: "User.Read Files.ReadWrite"
+  })).toString("base64url");
+  const graphAccessToken = `header.${graphTokenPayload}.signature`;
   await server.database.prepare(`
     INSERT INTO client_visitation_microsoft_accounts (
       account_email, access_token, refresh_token, expires_at
     )
-    VALUES (?, 'org-upload-access', 'org-upload-refresh', ?)
-  `).run(uploadAccount, Date.now() + 3600000);
+    VALUES (?, ?, 'org-upload-refresh', ?)
+  `).run(uploadAccount, graphAccessToken, Date.now() + 3600000);
   const originalFolderFetch = global.fetch;
   const sharePointRequests = [];
   const visitationSessionUrl = "https://contoso.up.1drv.com/org-visitation-session";
@@ -1657,6 +1662,8 @@ test("organization assignments scope receipts and visitations and tag new receip
     const shareResolutionError = (await deniedShareResolution.json()).error;
     assert.match(shareResolutionError, /Graph code accessDenied/);
     assert.match(shareResolutionError, /request ID test-share-request-id/);
+    assert.match(shareResolutionError, /Entra app ID visitation-test-client/);
+    assert.match(shareResolutionError, /Graph scopes User\.Read Files\.ReadWrite/);
   } finally {
     global.fetch = originalFolderFetch;
     await server.database.prepare(`
