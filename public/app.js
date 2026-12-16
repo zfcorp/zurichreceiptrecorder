@@ -18,6 +18,7 @@ const oneDriveStatus = document.querySelector("#onedrive-status");
 const oneDriveConnectButton = document.querySelector("#onedrive-connect-button");
 const visitationForm = document.querySelector("#visitation-form");
 const visitationImageInput = document.querySelector("#visitation-images");
+const visitationFilterForm = document.querySelector("#visitation-filter-form");
 const visitationList = document.querySelector("#visitation-list");
 const visitationCountOutput = document.querySelector("#visitation-count");
 const visitationImageCountOutput = document.querySelector("#visitation-image-count");
@@ -184,6 +185,11 @@ function makeElement(tag, className, text) {
   if (className) element.className = className;
   if (text !== undefined) element.textContent = text;
   return element;
+}
+
+function formatVisitationDate(value) {
+  const date = value instanceof Date ? value : new Date(value);
+  return Number.isNaN(date.getTime()) ? "Date unavailable" : dateFormatter.format(date);
 }
 
 function createCustomControl(field, value = "") {
@@ -562,7 +568,12 @@ document.querySelector("#receipt-cancel-edit").addEventListener("click", () => {
 async function loadVisitations() {
   try {
     visitationList.replaceChildren(makeElement("div", "loading-state", "Loading visit proofs…"));
-    const { visitations } = await api("/api/visitations");
+    const params = new URLSearchParams();
+    for (const [key, value] of new FormData(visitationFilterForm)) {
+      if (typeof value === "string" && value.trim()) params.set(key, value.trim());
+    }
+    const query = params.size ? `?${params}` : "";
+    const { visitations } = await api(`/api/visitations${query}`);
     renderVisitations(visitations);
   } catch (error) {
     visitationList.replaceChildren(makeElement("div", "empty-state", error.message));
@@ -577,7 +588,13 @@ function renderVisitations(visitations) {
   visitationCountOutput.textContent = visitations.length.toLocaleString("en-PH");
   visitationImageCountOutput.textContent = imageCount.toLocaleString("en-PH");
   if (!visitations.length) {
-    visitationList.replaceChildren(makeElement("div", "empty-state", "No proof images have been uploaded yet."));
+    const hasFilters = [...new FormData(visitationFilterForm).values()]
+      .some((value) => typeof value === "string" && value.trim());
+    visitationList.replaceChildren(makeElement(
+      "div",
+      "empty-state",
+      hasFilters ? "No proof uploads match these filters." : "No proof images have been uploaded yet."
+    ));
     return;
   }
   const fragment = document.createDocumentFragment();
@@ -589,9 +606,10 @@ function renderVisitations(visitations) {
       (visit.branch && visit.branch !== "General") || visit.contactPerson || visit.location || visit.notes;
     heading.append(
       makeElement("span", "", visit.clientName === "Proof upload" ? "Proof uploaded" : visit.clientName),
-      makeElement("span", "receipt-date", dateFormatter.format(new Date(`${visit.date}T00:00:00Z`)))
+      makeElement("span", "receipt-date", formatVisitationDate(visit.date))
     );
     main.append(heading);
+    main.append(makeElement("div", "receipt-owner", `Uploaded by ${visit.creatorName || "former user"}`));
     if (hasVisitDetails) {
       main.append(
         makeElement("div", "receipt-particulars", visit.branch || "General"),
@@ -624,6 +642,9 @@ function renderVisitations(visitations) {
         image.src = attachment.path;
         image.alt = `Client visitation proof ${attachment.name}`;
         image.loading = "lazy";
+        image.addEventListener("error", () => {
+          link.replaceChildren(makeElement("span", "visitation-image-fallback", `Open image: ${attachment.name}`));
+        }, { once: true });
         link.append(image);
         imageGrid.append(link);
       } else {
@@ -755,6 +776,14 @@ async function loadVisitationData() {
 }
 
 document.querySelector("#visitation-refresh-button").addEventListener("click", () => loadVisitationData());
+visitationFilterForm.addEventListener("submit", (event) => {
+  event.preventDefault();
+  loadVisitations();
+});
+document.querySelector("#visitation-filter-clear").addEventListener("click", () => {
+  visitationFilterForm.reset();
+  loadVisitations();
+});
 
 loginForm.addEventListener("submit", async (event) => {
   event.preventDefault();

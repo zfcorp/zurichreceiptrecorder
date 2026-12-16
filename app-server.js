@@ -1757,8 +1757,54 @@ app.get("/api/visitations", requireAuth, async (request, response) => {
   if (!canReadAll && !canReadOwn) {
     return response.status(403).json({ error: "Your user group cannot view client visitation proofs." });
   }
+  const dateRange = readDateRange(request, response);
+  if (!dateRange) return;
+  const search = request.query.search;
+  if (search !== undefined && (typeof search !== "string" || search.trim().length > 120)) {
+    return response.status(400).json({ error: "Search must be 120 characters or fewer." });
+  }
+  const clauses = [`
+    (
+      v.organization_unit_id IS NULL OR v.organization_unit_id IN (
+        WITH RECURSIVE accessible_units(id) AS (
+          SELECT organization_unit_id
+          FROM user_organization_units
+          WHERE user_id = @scope_org_user_id
+          UNION
+          SELECT child.id
+          FROM organization_units child
+          JOIN accessible_units parent ON child.parent_id = parent.id
+        )
+        SELECT id FROM accessible_units
+      )
+    )
+  `];
+  const values = { scope_org_user_id: request.user.id };
+  if (!canReadAll) {
+    values.scope_creator_user_id = request.user.id;
+    clauses.push("v.created_by = @scope_creator_user_id");
+  }
+  if (dateRange.fromDate) {
+    values.from_date = dateRange.fromDate;
+    clauses.push("v.visit_date >= @from_date");
+  }
+  if (dateRange.toDate) {
+    values.to_date = dateRange.toDate;
+    clauses.push("v.visit_date <= @to_date");
+  }
+  if (typeof search === "string" && search.trim()) {
+    values.search = `%${escapeLike(search.trim())}%`;
+    const searchableColumns = [
+      "v.client_name", "v.branch", "v.contact_person", "v.location", "v.notes",
+      "v.created_by_name", "organization_units.name", "organization_parent.name"
+    ];
+    clauses.push(`(${searchableColumns
+      .map((column) => `${column} LIKE @search ESCAPE char(92) COLLATE NOCASE`)
+      .join(" OR ")})`);
+  }
   const rows = await database.prepare(`
-    SELECT v.id, v.visit_date, v.client_name, v.branch, v.contact_person, v.location, v.notes,
+    SELECT v.id, CAST(v.visit_date AS TEXT) AS visit_date,
+      v.client_name, v.branch, v.contact_person, v.location, v.notes,
       v.created_by, v.organization_unit_id, v.created_by_name, v.created_at, v.updated_at,
       CASE
         WHEN organization_units.unit_type = 'branch'
@@ -1768,24 +1814,10 @@ app.get("/api/visitations", requireAuth, async (request, response) => {
     FROM client_visitations v
     LEFT JOIN organization_units ON organization_units.id = v.organization_unit_id
     LEFT JOIN organization_units organization_parent ON organization_parent.id = organization_units.parent_id
-    WHERE (
-      v.organization_unit_id IS NULL OR v.organization_unit_id IN (
-        WITH RECURSIVE accessible_units(id) AS (
-          SELECT organization_unit_id
-          FROM user_organization_units
-          WHERE user_id = ?
-          UNION
-          SELECT child.id
-          FROM organization_units child
-          JOIN accessible_units parent ON child.parent_id = parent.id
-        )
-        SELECT id FROM accessible_units
-      )
-    )
-    ${canReadAll ? "" : "AND v.created_by = ?"}
+    WHERE ${clauses.join(" AND ")}
     ORDER BY v.visit_date DESC, v.id DESC
     LIMIT 200
-  `).all(...(canReadAll ? [request.user.id] : [request.user.id, request.user.id]));
+  `).all(values);
   const visitations = [];
   for (const row of rows) {
     const attachments = await database.prepare(`

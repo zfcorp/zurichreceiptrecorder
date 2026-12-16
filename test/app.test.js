@@ -91,6 +91,10 @@ test("homepage redirects to the static app shell", async () => {
   const html = await response.text();
   assert.match(html, /Zurich Finance Corporation/);
   assert.match(html, /id="receipt-image"[^>]*required/);
+  assert.match(html, /id="visitation-filter-form"/);
+  assert.match(html, /id="visitation-filter-search"/);
+  assert.match(html, /id="visitation-filter-from"/);
+  assert.match(html, /id="visitation-filter-to"/);
   assert.match(html, /data-admin-open="organization"/);
   assert.match(html, /id="organization-assignment-form"/);
 });
@@ -1359,6 +1363,19 @@ test("organization assignments scope receipts and visitations and tag new receip
     headers: { cookie: adminCookie }
   }));
   assert.ok(headOfficeVisitations.visitations.some((visitation) => visitation.clientName === "ORG-VISIT-SOUTH-2"));
+  const filteredVisitations = await json(await fetch(
+    `${baseUrl}/api/visitations?search=ORG-VISIT-NORTH-1&from=2026-10-14&to=2026-10-14`,
+    { headers: { cookie: readerCookie } }
+  ));
+  assert.deepEqual(filteredVisitations.visitations.map((visitation) => visitation.clientName), [
+    "ORG-VISIT-NORTH-1"
+  ]);
+  assert.match(filteredVisitations.visitations[0].date, /^\d{4}-\d{2}-\d{2}$/);
+  const invalidVisitationRange = await fetch(
+    `${baseUrl}/api/visitations?from=2026-10-15&to=2026-10-14`,
+    { headers: { cookie: readerCookie } }
+  );
+  assert.equal(invalidVisitationRange.status, 400);
   const outsideImage = await fetch(
     `${baseUrl}/api/visitations/${outsideVisitationId}/attachments/${outsideAttachment.lastInsertRowid}`,
     { headers: { cookie: readerCookie } }
@@ -1630,6 +1647,12 @@ test("organization assignments scope receipts and visitations and tag new receip
           expirationDateTime: new Date(Date.now() + 3600000).toISOString()
         }), { status: 200 });
       }
+      if (url.endsWith("/items/org-proof-uploaded-file/content")) {
+        return new Response(Buffer.from([0xff, 0xd8, 0xff]), {
+          status: 200,
+          headers: { "content-type": "image/jpeg" }
+        });
+      }
       if (url.includes("/items/org-proof-uploaded-file?$select=id,name,size,parentReference")) {
         return new Response(JSON.stringify({
           id: "org-proof-uploaded-file",
@@ -1694,6 +1717,15 @@ test("organization assignments scope receipts and visitations and tag new receip
     assert.ok(savedVisitations.visitations.some((visitation) =>
       visitation.attachments.some((attachment) => attachment.name === "proof.jpg")
     ));
+    const savedProof = savedVisitations.visitations.find((visitation) =>
+      visitation.attachments.some((attachment) => attachment.name === "proof.jpg")
+    );
+    const visibleImage = await fetch(`${baseUrl}${savedProof.attachments[0].path}`, {
+      headers: { cookie: readerCookie }
+    });
+    assert.equal(visibleImage.status, 200);
+    assert.equal(visibleImage.headers.get("content-type"), "image/jpeg");
+    assert.deepEqual(Buffer.from(await visibleImage.arrayBuffer()), Buffer.from([0xff, 0xd8, 0xff]));
     denyStaffFolder = true;
     const deniedUploadSession = await post("/api/visitations/image-upload-sessions", {
       name: "proof.jpg",

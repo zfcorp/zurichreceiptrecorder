@@ -46,6 +46,8 @@ On a phone, open the deployed HTTPS address in the browser and use its **Add to 
 
 The second standalone module uploads client visitation proof images to a dedicated OneDrive account, separate from the account used for receipt attachments. Staff select 1–10 images; the app records the submission date automatically. New images are saved under `Client Proof of Visitation/<staff member>`; organization assignments determine which proofs users can view in the app. Existing SharePoint proof records remain in their current location and continue using their original connected Microsoft accounts.
 
+In **Recent proof uploads**, search by client, uploader, area, or branch and filter by date range. Image attachments appear as thumbnails and open in a new tab.
+
 1. Use the same Entra app registration as the receipt OneDrive integration, with Microsoft Graph **Delegated** permissions **User.Read** and **Files.ReadWrite**. The app requests **offline_access**. Do not request `Files.ReadWrite.All`.
 2. Set `MICROSOFT_CLIENT_ID` and `MICROSOFT_CLIENT_SECRET` on the server. The existing `/api/onedrive/callback` redirect URI is reused; no additional redirect URI is required.
 3. In the admin **Client visitation** module, connect a dedicated corporate OneDrive account that is different from the receipt attachment account. The app creates the proof folder on first upload.

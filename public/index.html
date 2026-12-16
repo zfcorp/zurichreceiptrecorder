@@ -219,8 +219,26 @@
               <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 7v5h-5M4.5 16a7.5 7.5 0 0 0 13 1L20 12M4 12V7h5m10.5 1a7.5 7.5 0 0 0-13-1L4 12" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/></svg>
             </button>
           </div>
+          <form id="visitation-filter-form" class="visitation-filter-grid">
+            <div>
+              <label for="visitation-filter-search">Search proofs</label>
+              <input id="visitation-filter-search" name="search" type="search" maxlength="120" placeholder="Client, staff member, area or branch">
+            </div>
+            <div>
+              <label for="visitation-filter-from">Date from</label>
+              <input id="visitation-filter-from" name="from" type="date">
+            </div>
+            <div>
+              <label for="visitation-filter-to">Date to</label>
+              <input id="visitation-filter-to" name="to" type="date">
+            </div>
+            <div class="visitation-filter-actions">
+              <button class="secondary-button" id="visitation-filter-clear" type="button">Clear filters</button>
+              <button class="primary-button compact-button" type="submit">Apply filters</button>
+            </div>
+          </form>
           <div class="summary-strip visitation-summary">
-            <div><span class="summary-label">Uploads recorded</span><strong id="visitation-count">—</strong></div>
+            <div><span class="summary-label">Matching uploads</span><strong id="visitation-count">—</strong></div>
             <div><span class="summary-label">Proof images</span><strong id="visitation-image-count">—</strong></div>
           </div>
           <div class="visitation-list" id="visitation-list" aria-live="polite">
