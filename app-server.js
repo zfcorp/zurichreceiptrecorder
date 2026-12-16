@@ -874,24 +874,37 @@ async function resolveVisitationFolder(userId = null, accountEmail = null, { ver
       );
     }
   }
-  const sharePath = `/shares/${encodeURIComponent(encodeSharePointSharingUrl(settings.share_url))}/driveItem?$select=id,name,folder,parentReference,webUrl`;
-  const response = await visitationGraphRequest(
+  const sharePath = `/shares/${encodeURIComponent(encodeSharePointSharingUrl(settings.share_url))}`;
+  const redemption = await visitationGraphRequest(
     sharePath,
     { headers: { Prefer: "redeemSharingLink" } },
+    userId,
+    accountEmail
+  );
+  const redemptionResult = await redemption.json().catch(() => ({}));
+  const graphFailure = (response, result, action) => {
+    const graphDetails = [
+      result.error?.code ? `Graph code ${result.error.code}` : "",
+      response.headers.get("request-id") ? `request ID ${response.headers.get("request-id")}` : ""
+    ].filter(Boolean);
+    return imageInputError(
+      `${action} (HTTP ${response.status}${graphDetails.length ? `; ${graphDetails.join("; ")}` : ""}): ${result.error?.message || "Microsoft did not return a valid folder."}`,
+      response.status === 403 ? 403 : response.status === 404 ? 404 : 502
+    );
+  };
+  if (!redemption.ok) {
+    throw graphFailure(redemption, redemptionResult, "Could not redeem the configured SharePoint folder link");
+  }
+  const response = await visitationGraphRequest(
+    `${sharePath}/driveItem?$select=id,name,folder,parentReference,webUrl`,
+    {},
     userId,
     accountEmail
   );
   const item = await response.json().catch(() => ({}));
   if (!response.ok || !item.folder || typeof item.id !== "string" ||
       typeof item.parentReference?.driveId !== "string") {
-    const graphDetails = [
-      item.error?.code ? `Graph code ${item.error.code}` : "",
-      response.headers.get("request-id") ? `request ID ${response.headers.get("request-id")}` : ""
-    ].filter(Boolean);
-    throw imageInputError(
-      `Could not resolve the configured SharePoint folder (HTTP ${response.status}${graphDetails.length ? `; ${graphDetails.join("; ")}` : ""}): ${item.error?.message || "Microsoft did not return a valid folder."}`,
-      response.status === 403 ? 403 : response.status === 404 ? 404 : 502
-    );
+    throw graphFailure(response, item, "Could not resolve the configured SharePoint folder");
   }
   const updated = {
     share_url: settings.share_url,

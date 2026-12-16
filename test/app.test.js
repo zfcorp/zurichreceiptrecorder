@@ -1521,6 +1521,7 @@ test("organization assignments scope receipts and visitations and tag new receip
   const sharePointRequests = [];
   const visitationSessionUrl = "https://contoso.up.1drv.com/org-visitation-session";
   let sharingLinkPreferHeader = null;
+  const shareLinkLookupPaths = [];
   let uploadedVisitationFileName = null;
   let denyGeneralFolder = false;
   let denySharingLink = false;
@@ -1536,11 +1537,16 @@ test("organization assignments scope receipts and visitations and tag new receip
         return new Response(JSON.stringify({ error: { message: "Access denied" } }), { status: 403 });
       }
       if (url.includes("/shares/")) {
-        sharingLinkPreferHeader = new Headers(options.headers).get("Prefer");
+        shareLinkLookupPaths.push(url);
+        const isRedemptionRequest = !url.includes("/driveItem");
+        if (isRedemptionRequest) sharingLinkPreferHeader = new Headers(options.headers).get("Prefer");
         if (denySharingLink) {
           return new Response(JSON.stringify({
             error: { code: "accessDenied", message: "Access denied" }
           }), { status: 403, headers: { "request-id": "test-share-request-id" } });
+        }
+        if (isRedemptionRequest) {
+          return new Response(JSON.stringify({ id: "shared-item" }), { status: 200 });
         }
         return new Response(JSON.stringify({
           id: "resolved-share-root",
@@ -1590,6 +1596,8 @@ test("organization assignments scope receipts and visitations and tag new receip
     }, readerCookie));
     assert.equal(sharingLinkPreferHeader, "redeemSharingLink");
     assert.ok(sharePointRequests.some((url) => url.includes("/shares/")));
+    assert.ok(shareLinkLookupPaths.some((url) => /\/shares\/[^/]+$/.test(url)));
+    assert.ok(shareLinkLookupPaths.some((url) => url.includes("/driveItem?")));
     assert.ok(sharePointRequests.some((url) => url.includes("/items/resolved-share-root:/General?")));
     assert.ok(!sharePointRequests.some((url) => url.includes("Head%20Office")));
     const cancelUpload = await fetch(`${baseUrl}/api/visitations/image-upload-sessions`, {
