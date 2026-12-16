@@ -646,9 +646,9 @@ function renderVisitations(visitations) {
   }
   const fragment = document.createDocumentFragment();
   for (const visit of visitations) {
-    const item = makeElement("article", "visitation-item");
-    const main = makeElement("div", "visitation-main");
-    const heading = makeElement("div", "visitation-heading");
+    const item = makeElement("article", "receipt-item visitation-item");
+    const main = makeElement("div", "receipt-main");
+    const heading = makeElement("div", "receipt-number");
     const hasVisitDetails = visit.clientName !== "Proof upload" ||
       (visit.branch && visit.branch !== "General") || visit.contactPerson || visit.location || visit.notes;
     heading.append(
@@ -681,11 +681,11 @@ function renderVisitations(visitations) {
     const imageGrid = makeElement("div", "visitation-image-grid");
     for (const attachment of visit.attachments) {
       if (attachment.mimeType?.startsWith("image/")) {
-        const link = makeElement("a", "visitation-image-link");
+        const link = makeElement("a", "receipt-image-link");
         link.href = attachment.path;
         link.target = "_blank";
         link.rel = "noopener noreferrer";
-        const image = makeElement("img", "visitation-image-thumbnail");
+        const image = makeElement("img", "receipt-image-thumbnail");
         image.src = attachment.path;
         image.alt = `Client visitation proof ${attachment.name}`;
         image.loading = "lazy";
