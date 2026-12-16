@@ -439,7 +439,14 @@
                 <input id="group-edit-id" type="hidden">
                 <label for="group-name">Group name</label><input id="group-name" maxlength="60" required>
                 <label for="group-description">Description</label><textarea id="group-description" rows="2" maxlength="240"></textarea>
-                <fieldset class="permission-fieldset"><legend>Permissions</legend><div class="permission-list" id="permission-list"></div></fieldset>
+                <fieldset class="permission-fieldset">
+                  <legend>Permissions</legend>
+                  <label class="permission-select-all" for="permission-select-all">
+                    <input id="permission-select-all" type="checkbox">
+                    <span>Select all current permissions</span>
+                  </label>
+                  <div class="permission-list" id="permission-list"></div>
+                </fieldset>
                 <div class="form-actions">
                   <button class="primary-button compact-button" type="submit" id="group-submit">Create group</button>
                   <button class="secondary-button" id="group-cancel" type="button" hidden>Cancel edit</button>

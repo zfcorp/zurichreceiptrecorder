@@ -1372,7 +1372,26 @@ function renderPermissionOptions(selected = []) {
     label.append(checkbox, document.createTextNode(permission.label));
     list.append(label);
   }
+  updateSelectAllPermissionsState();
 }
+
+function updateSelectAllPermissionsState() {
+  const selectAll = document.querySelector("#permission-select-all");
+  const checkboxes = [...document.querySelectorAll("#permission-list input[name='permissions']")];
+  const selectedCount = checkboxes.filter((checkbox) => checkbox.checked).length;
+  selectAll.checked = checkboxes.length > 0 && selectedCount === checkboxes.length;
+  selectAll.indeterminate = selectedCount > 0 && selectedCount < checkboxes.length;
+  selectAll.disabled = checkboxes.length === 0;
+}
+
+document.querySelector("#permission-select-all").addEventListener("change", (event) => {
+  const checked = event.currentTarget.checked;
+  document.querySelectorAll("#permission-list input[name='permissions']").forEach((checkbox) => {
+    checkbox.checked = checked;
+  });
+  updateSelectAllPermissionsState();
+});
+document.querySelector("#permission-list").addEventListener("change", updateSelectAllPermissionsState);
 
 function groupPayload() {
   return {
