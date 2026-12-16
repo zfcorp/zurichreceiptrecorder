@@ -274,7 +274,6 @@ input:focus, textarea:focus, select:focus { border-color: #33a47f; box-shadow: 0
   .sidebar-brand { padding-bottom: 10px; }
   .sidebar-divider { margin-bottom: 12px; }
   .sidebar-nav { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-  .sidebar-spacer { display: none; }
   .sidebar-footer { margin-top: 12px; }
   .welcome { min-height: 171px; margin: 20px 0 17px; padding: 26px 24px; border-radius: 18px; }
   .welcome h1 { max-width: 70%; font-size: 26px; }

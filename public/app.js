@@ -333,8 +333,6 @@ function renderReceipts(receipts) {
       if (attachmentType.startsWith("image/")) {
         const imageLink = makeElement("a", "receipt-image-link");
         imageLink.href = attachmentPath;
-        imageLink.target = "_blank";
-        imageLink.rel = "noopener noreferrer";
         const image = makeElement("img", "receipt-image-thumbnail");
         image.src = attachmentPath;
         image.alt = `Receipt attachment ${attachmentName}`;
@@ -344,8 +342,6 @@ function renderReceipts(receipts) {
       } else {
         const attachmentLink = makeElement("a", "receipt-file-link", `Open attachment: ${attachmentName}`);
         attachmentLink.href = attachmentPath;
-        attachmentLink.target = "_blank";
-        attachmentLink.rel = "noopener noreferrer";
         item.append(attachmentLink);
       }
     }
@@ -712,8 +708,6 @@ function renderVisitations(visitations) {
       if (attachment.mimeType?.startsWith("image/")) {
         const link = makeElement("a", "receipt-image-link");
         link.href = attachment.path;
-        link.target = "_blank";
-        link.rel = "noopener noreferrer";
         const image = makeElement("img", "receipt-image-thumbnail");
         image.src = attachment.path;
         image.alt = `Client visitation proof ${attachment.name}`;
@@ -726,8 +720,6 @@ function renderVisitations(visitations) {
       } else {
         const fileLink = makeElement("a", "receipt-file-link", `Open proof: ${attachment.name}`);
         fileLink.href = attachment.path;
-        fileLink.target = "_blank";
-        fileLink.rel = "noopener noreferrer";
         imageGrid.append(fileLink);
       }
     }
