@@ -1105,24 +1105,20 @@ document.querySelectorAll("[data-admin-open]").forEach((button) => {
 async function loadAdminVisitationSettings() {
   const statusElement = document.querySelector("#visitation-folder-status");
   const connectButton = document.querySelector("#visitation-storage-connect-button");
-  const disconnectButton = document.querySelector("#visitation-storage-disconnect-button");
   try {
     const settings = await api("/api/admin/visitations/settings");
     if (!settings.configured) {
       showMessage(statusElement, "Setup required: Microsoft credentials are not configured on the server.");
       connectButton.disabled = true;
-      disconnectButton.hidden = true;
       return;
     }
     connectButton.disabled = false;
     connectButton.textContent = settings.connected ? "Switch proof OneDrive" : "Connect proof OneDrive";
-    disconnectButton.hidden = !settings.connected;
     showMessage(statusElement, settings.connected
       ? `Connected to ${settings.storageAccountEmail}. New proof images will use this separate OneDrive account.`
       : "Not connected. Connect the dedicated OneDrive account for client-visitation proofs.");
   } catch (error) {
     connectButton.disabled = true;
-    disconnectButton.hidden = true;
     showMessage(statusElement, error.message, true);
   }
 }
@@ -1130,20 +1126,6 @@ async function loadAdminVisitationSettings() {
 document.querySelector("#visitation-storage-connect-button").addEventListener("click", () => {
   window.location.href = "/api/admin/visitations/connect";
 });
-document.querySelector("#visitation-storage-disconnect-button").addEventListener("click", async (event) => {
-  if (!window.confirm("Disconnect the dedicated proof OneDrive? Existing proofs remain available, but new uploads will stop until another account is connected.")) return;
-  const button = event.currentTarget;
-  button.disabled = true;
-  try {
-    await api("/api/admin/visitations/storage-connection", { method: "DELETE" });
-    await loadAdminVisitationSettings();
-  } catch (error) {
-    showMessage(document.querySelector("#visitation-folder-status"), error.message, true);
-  } finally {
-    button.disabled = false;
-  }
-});
-
 
 document.querySelectorAll("[data-admin-home]").forEach((button) => {
   button.addEventListener("click", () => {
