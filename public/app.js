@@ -579,22 +579,6 @@ document.querySelector("#receipt-cancel-edit").addEventListener("click", () => {
   showMessage(formMessage, "");
 });
 
-async function loadVisitationBranches() {
-  const { branches } = await api("/api/visitations/branches");
-  appState.visitationBranches = branches;
-  renderVisitationBranchOptions();
-}
-
-function renderVisitationBranchOptions(selected = "") {
-  const branchSelect = document.querySelector("#visitation-branch");
-  fillSelect(
-    branchSelect,
-    appState.visitationBranches.map((branch) => ({ label: branch.name, value: branch.name })),
-    "General"
-  );
-  if (selected) branchSelect.value = selected;
-}
-
 async function loadVisitations() {
   try {
     visitationList.replaceChildren(makeElement("div", "loading-state", "Loading visit proofs…"));
@@ -613,7 +597,7 @@ function renderVisitations(visitations) {
   visitationCountOutput.textContent = visitations.length.toLocaleString("en-PH");
   visitationImageCountOutput.textContent = imageCount.toLocaleString("en-PH");
   if (!visitations.length) {
-    visitationList.replaceChildren(makeElement("div", "empty-state", "No client visit proofs have been recorded yet."));
+    visitationList.replaceChildren(makeElement("div", "empty-state", "No proof images have been uploaded yet."));
     return;
   }
   const fragment = document.createDocumentFragment();
@@ -621,17 +605,23 @@ function renderVisitations(visitations) {
     const item = makeElement("article", "visitation-item");
     const main = makeElement("div", "visitation-main");
     const heading = makeElement("div", "visitation-heading");
+    const hasVisitDetails = visit.clientName !== "Proof upload" ||
+      (visit.branch && visit.branch !== "General") || visit.contactPerson || visit.location || visit.notes;
     heading.append(
-      makeElement("span", "", visit.clientName),
+      makeElement("span", "", visit.clientName === "Proof upload" ? "Proof uploaded" : visit.clientName),
       makeElement("span", "receipt-date", dateFormatter.format(new Date(`${visit.date}T00:00:00Z`)))
     );
-    const branch = makeElement("div", "receipt-particulars", visit.branch || "General");
-    const details = makeElement("div", "receipt-owner", [
-      visit.contactPerson ? `Contact: ${visit.contactPerson}` : null,
-      visit.location ? `Location: ${visit.location}` : null
-    ].filter(Boolean).join(" · ") || "No additional contact details");
-    main.append(heading, branch, details);
-    if (visit.notes) main.append(makeElement("div", "visitation-notes", visit.notes));
+    main.append(heading);
+    if (hasVisitDetails) {
+      main.append(
+        makeElement("div", "receipt-particulars", visit.branch || "General"),
+        makeElement("div", "receipt-owner", [
+          visit.contactPerson ? `Contact: ${visit.contactPerson}` : null,
+          visit.location ? `Location: ${visit.location}` : null
+        ].filter(Boolean).join(" · ") || "No additional contact details")
+      );
+      if (visit.notes) main.append(makeElement("div", "visitation-notes", visit.notes));
+    }
     const side = makeElement("div", "receipt-side");
     side.append(makeElement("div", "visitation-image-count", `${visit.attachments.length} image${visit.attachments.length === 1 ? "" : "s"}`));
     const actions = makeElement("div", "receipt-actions");
@@ -671,7 +661,7 @@ function renderVisitations(visitations) {
 }
 
 async function deleteVisitation(visit) {
-  if (!window.confirm(`Delete this client visitation proof for ${visit.clientName}? Its SharePoint images will also be deleted.`)) return;
+  if (!window.confirm("Delete this proof upload? Its SharePoint images will also be deleted.")) return;
   try {
     await api(`/api/visitations/${visit.id}`, { method: "DELETE" });
     await loadVisitations();
@@ -680,7 +670,7 @@ async function deleteVisitation(visit) {
   }
 }
 
-async function uploadVisitationImageFile(file, branch, onProgress) {
+async function uploadVisitationImageFile(file, onProgress) {
   const supportedExtensions = [".jpg", ".jpeg", ".png", ".webp", ".gif", ".heic"];
   const extension = `.${file.name.split(".").at(-1)}`.toLowerCase();
   if (file.size > 15 * 1024 * 1024) throw new Error("Client visitation images must be 15 MB or smaller.");
@@ -693,8 +683,7 @@ async function uploadVisitationImageFile(file, branch, onProgress) {
     body: JSON.stringify({
       name: file.name,
       type: file.type,
-      size: file.size,
-      branch
+      size: file.size
     })
   });
   let fileId = null;
@@ -739,7 +728,6 @@ visitationForm.addEventListener("submit", async (event) => {
   event.preventDefault();
   const button = document.querySelector("#visitation-save-button");
   const files = Array.from(visitationImageInput.files || []);
-  const branch = document.querySelector("#visitation-branch").value || "General";
   const pendingUploads = [];
   button.disabled = true;
   showMessage(visitationFormMessage, "");
@@ -748,29 +736,19 @@ visitationForm.addEventListener("submit", async (event) => {
     for (let index = 0; index < files.length; index += 1) {
       const file = files[index];
       showMessage(visitationUploadSummary, `Uploading image ${index + 1} of ${files.length}…`);
-      pendingUploads.push(await uploadVisitationImageFile(file, branch, (percent) => {
+      pendingUploads.push(await uploadVisitationImageFile(file, (percent) => {
         showMessage(visitationUploadSummary, `Uploading image ${index + 1} of ${files.length} (${percent}%)…`);
       }));
     }
     const result = await api("/api/visitations", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        date: visitationForm.elements.date.value,
-        branch,
-        clientName: visitationForm.elements.clientName.value,
-        contactPerson: visitationForm.elements.contactPerson.value,
-        location: visitationForm.elements.location.value,
-        notes: visitationForm.elements.notes.value,
-        attachments: pendingUploads
-      })
+      body: JSON.stringify({ attachments: pendingUploads })
     });
     pendingUploads.length = 0;
     visitationForm.reset();
-    document.querySelector("#visitation-date").value = localDateString();
-    renderVisitationBranchOptions();
     showMessage(visitationUploadSummary, "");
-    showMessage(visitationFormMessage, `Client visitation proof saved with ${result.attachments} image(s).`);
+    showMessage(visitationFormMessage, `Proof uploaded with ${result.attachments} image(s).`);
     await loadVisitations();
   } catch (error) {
     for (const pending of pendingUploads) {
@@ -793,7 +771,7 @@ visitationForm.addEventListener("submit", async (event) => {
 });
 
 async function loadVisitationData() {
-  await Promise.all([loadVisitationStatus(), loadVisitationBranches(), loadVisitations()]);
+  await Promise.all([loadVisitationStatus(), loadVisitations()]);
 }
 
 document.querySelector("#visitation-refresh-button").addEventListener("click", () => loadVisitationData());
@@ -1070,7 +1048,6 @@ function renderAdminVisitationBranches(branches) {
       try {
         await api(`/api/visitations/branches/${branch.id}`, { method: "DELETE" });
         await loadAdminVisitationSettings();
-        if (appState.module === "visitation") await loadVisitationBranches();
       } catch (error) {
         showMessage(document.querySelector("#visitation-branch-message"), error.message, true);
         removeButton.disabled = false;
@@ -1115,7 +1092,6 @@ document.querySelector("#visitation-branch-form").addEventListener("submit", asy
     });
     input.value = "";
     await loadAdminVisitationSettings();
-    if (appState.module === "visitation") await loadVisitationBranches();
     showMessage(document.querySelector("#visitation-branch-message"), "Branch added.");
   } catch (error) {
     showMessage(document.querySelector("#visitation-branch-message"), error.message, true);

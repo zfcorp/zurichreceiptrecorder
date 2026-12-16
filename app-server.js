@@ -966,7 +966,7 @@ function readVisitationUploadToken(token, userId) {
 }
 
 async function createVisitationUploadSession(request) {
-  const { name, type, size, branch } = request.body || {};
+  const { name, type, size } = request.body || {};
   if (!request.user.permissions.includes("visitations:create")) {
     throw imageInputError("Your user group cannot create client visitation proofs.", 403);
   }
@@ -978,7 +978,7 @@ async function createVisitationUploadSession(request) {
   }
   const folder = await ensureVisitationUserFolder(
     request.user.displayName,
-    branch,
+    "General",
     request.user.id,
     connection.account_email
   );
@@ -1800,15 +1800,16 @@ app.get("/api/visitations", requireAuth, async (request, response) => {
 });
 
 app.post("/api/visitations", requirePermission("visitations:create"), async (request, response) => {
-  const visitDate = request.body?.date;
-  const clientName = typeof request.body?.clientName === "string" ? request.body.clientName.trim() : "";
+  const requestedDate = request.body?.date;
+  const visitDate = requestedDate || new Date().toISOString().slice(0, 10);
+  const clientName = (typeof request.body?.clientName === "string" ? request.body.clientName.trim() : "") || "Proof upload";
   const branchName = typeof request.body?.branch === "string" ? request.body.branch.trim() : "";
   const contactPerson = typeof request.body?.contactPerson === "string" ? request.body.contactPerson.trim() : "";
   const location = typeof request.body?.location === "string" ? request.body.location.trim() : "";
   const notes = typeof request.body?.notes === "string" ? request.body.notes.trim() : "";
   const uploadInputs = Array.isArray(request.body?.attachments) ? request.body.attachments.slice(0, MAX_VISITATION_FILES) : [];
   if (!validDate(visitDate)) return response.status(400).json({ error: "Enter a valid visit date." });
-  if (!clientName || clientName.length > 160) return response.status(400).json({ error: "Client name is required and must be 160 characters or fewer." });
+  if (clientName.length > 160) return response.status(400).json({ error: "Client name must be 160 characters or fewer." });
   if (branchName.length > 80) return response.status(400).json({ error: "Branch name must be 80 characters or fewer." });
   if (contactPerson.length > 160 || location.length > 200 || notes.length > 2000) {
     return response.status(400).json({ error: "One or more visit details are too long." });

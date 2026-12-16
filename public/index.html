@@ -181,7 +181,7 @@
           <div class="card-heading">
             <div>
               <p class="eyebrow">PROOF OF CLIENT VISITATION</p>
-              <h2>Record a client visit</h2>
+              <h2>Upload visit proof</h2>
             </div>
             <span class="heading-icon" aria-hidden="true">
               <svg viewBox="0 0 24 24"><path d="M8 21h8M12 17v4M6 3h12v7a6 6 0 0 1-12 0Z" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>
@@ -193,31 +193,13 @@
             <button class="primary-button compact-button" id="visitation-connect-button" type="button">Link corporate account</button>
           </section>
           <form id="visitation-form">
-            <label for="visitation-date">Visit date <span class="required">*</span></label>
-            <input id="visitation-date" name="date" type="date" required>
-
-            <label for="visitation-branch">Branch</label>
-            <select id="visitation-branch" name="branch"></select>
-
-            <label for="visitation-client">Client name <span class="required">*</span></label>
-            <input id="visitation-client" name="clientName" type="text" maxlength="160" required>
-
-            <label for="visitation-contact">Contact person</label>
-            <input id="visitation-contact" name="contactPerson" type="text" maxlength="160">
-
-            <label for="visitation-location">Office / location</label>
-            <input id="visitation-location" name="location" type="text" maxlength="200">
-
-            <label for="visitation-notes">Visit notes</label>
-            <textarea id="visitation-notes" name="notes" rows="3" maxlength="2000"></textarea>
-
             <label for="visitation-images">Proof images <span class="required">*</span></label>
             <input id="visitation-images" name="visitationImages" type="file" accept=".jpg,.jpeg,.png,.webp,.gif,.heic" multiple required>
-            <p class="visitation-help">Upload 1–10 images. JPG, PNG, WebP, GIF, or HEIC; each image can be up to 15 MB. Images are saved in the branch and your own folder in SharePoint.</p>
+            <p class="visitation-help">Upload 1–10 images. JPG, PNG, WebP, GIF, or HEIC; each image can be up to 15 MB. Images are saved in your SharePoint proof folder, where their modified dates are recorded.</p>
             <p class="visitation-upload-summary" id="visitation-upload-summary" role="status" aria-live="polite"></p>
             <button class="primary-button" id="visitation-save-button" type="submit">
               <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12.5 9.5 17 19 7.5" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>
-              Save visit proof
+              Upload proof
             </button>
             <p class="form-message" id="visitation-form-message" role="status" aria-live="polite"></p>
           </form>
@@ -226,15 +208,15 @@
         <section class="card visitation-list-card">
           <div class="recent-heading">
             <div>
-              <p class="eyebrow">VISIT REGISTER</p>
-              <h2>Recent client visitations</h2>
+              <p class="eyebrow">PROOF UPLOADS</p>
+              <h2>Recent proof uploads</h2>
             </div>
             <button class="refresh-button" id="visitation-refresh-button" type="button" aria-label="Refresh visitations" title="Refresh">
               <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 7v5h-5M4.5 16a7.5 7.5 0 0 0 13 1L20 12M4 12V7h5m10.5 1a7.5 7.5 0 0 0-13-1L4 12" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/></svg>
             </button>
           </div>
           <div class="summary-strip visitation-summary">
-            <div><span class="summary-label">Visits recorded</span><strong id="visitation-count">—</strong></div>
+            <div><span class="summary-label">Uploads recorded</span><strong id="visitation-count">—</strong></div>
             <div><span class="summary-label">Proof images</span><strong id="visitation-image-count">—</strong></div>
           </div>
           <div class="visitation-list" id="visitation-list" aria-live="polite">

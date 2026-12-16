@@ -44,13 +44,13 @@ On a phone, open the deployed HTTPS address in the browser and use its **Add to 
 
 ## Proof of Client Visitation module
 
-The second standalone module records client visitation proofs and uploads each proof image to the configured SharePoint folder. Staff choose a branch, and the server creates that branch folder plus a folder named after the staff member before saving images.
+The second standalone module uploads client visitation proof images to the configured SharePoint folder. Staff select 1–10 images; the app records the submission date automatically, and SharePoint records each file's modified date. Images are saved under the `General/<staff member>` folder.
 
 1. Add these delegated Microsoft Graph permissions to the app registration: **User.Read**, **Files.ReadWrite**, and **offline_access**. Do not request **Files.ReadWrite.All** for this module; that tenant-wide permission triggers an administrator-consent screen for normal staff accounts.
 2. Add the redirect URI `http://localhost:3000/api/visitation/microsoft/callback` for local testing. Add your production origin as `https://YOUR_APP_HOST/api/visitation/microsoft/callback`.
 3. Set `MICROSOFT_CLIENT_ID` and `MICROSOFT_CLIENT_SECRET` on the server.
 4. In the admin **Client visitation** module, paste the SharePoint folder link. For example, use the link to the `ProofofClientVisitation9` folder.
-5. Staff with **Create client visitation proofs** permission open the module, link their `@zurichfinance.com.ph` corporate Microsoft account, choose a branch, and upload 1–10 images. Visit records and image metadata are saved in the app database; image contents remain in SharePoint.
+5. Staff with **Create client visitation proofs** permission open the module, link their `@zurichfinance.com.ph` corporate Microsoft account, and upload 1–10 proof images. The app stores the uploader and submission date; image contents remain in SharePoint.
 
 ## Default user groups
 

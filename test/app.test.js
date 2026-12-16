@@ -73,6 +73,22 @@ test("homepage redirects to the static app shell", async () => {
   assert.match(html, /id="receipt-image"[^>]*required/);
 });
 
+test("client visitation form collects proof images without requiring visit details", async () => {
+  const response = await fetch(new URL("/index.html", baseUrl));
+  const html = await response.text();
+  assert.match(html, /id="visitation-images"[^>]*multiple required/);
+  for (const fieldId of [
+    "visitation-date",
+    "visitation-branch",
+    "visitation-client",
+    "visitation-contact",
+    "visitation-location",
+    "visitation-notes"
+  ]) {
+    assert.doesNotMatch(html, new RegExp(`id="${fieldId}"`));
+  }
+});
+
 test("session cookie is available for Microsoft OAuth callback redirects", async () => {
   const response = await post("/api/auth/login", {
     username: "admin",
@@ -93,6 +109,12 @@ test("session cookie is available for Microsoft OAuth callback redirects", async
     new URL(loginUrl.searchParams.get("redirect_uri")).pathname,
     "/api/visitation/microsoft/callback"
   );
+});
+
+test("client visitation submissions no longer require typed visit metadata", async () => {
+  const response = await post("/api/visitations", { attachments: [] }, adminCookie);
+  assert.equal(response.status, 400);
+  assert.equal((await response.json()).error, "Upload at least one proof image.");
 });
 
 after(async () => {
