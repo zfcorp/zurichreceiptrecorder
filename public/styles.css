@@ -309,6 +309,14 @@ body:not(.authenticated) .workspace-sidebar { visibility: hidden; }
 .login-card h1 { margin: 0; color: var(--teal); font-size: 26px; letter-spacing: -.75px; }
 .login-copy { margin: 8px 0 24px; color: #75837e; font-size: 13px; line-height: 1.55; }
 .login-card form > label:not(:first-of-type) { margin-top: 15px; }
+.password-input-wrap { position: relative; }
+.password-input-wrap input { padding-right: 48px; }
+.password-visibility-toggle { position: absolute; top: 50%; right: 7px; display: grid; width: 34px; height: 34px; place-items: center; padding: 0; transform: translateY(-50%); border: 0; border-radius: 8px; color: #75837e; background: transparent; cursor: pointer; }
+.password-visibility-toggle:hover { color: var(--teal); background: #f3f8f5; }
+.password-visibility-toggle:focus-visible { outline: 2px solid #33a47f; outline-offset: 1px; }
+.password-visibility-toggle svg { width: 18px; height: 18px; }
+.password-eye-slash { display: block; }
+.password-visibility-toggle[aria-pressed="true"] .password-eye-slash { display: none; }
 .login-card .primary-button { margin-top: 21px; }
 .login-card form[hidden], .bulk-user-upload [hidden] { display: none; }
 .login-card .secondary-button { width: 100%; margin-top: 9px; }

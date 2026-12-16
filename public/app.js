@@ -1,6 +1,8 @@
 const body = document.body;
 const loginScreen = document.querySelector("#login-screen");
 const loginForm = document.querySelector("#login-form");
+const loginPassword = document.querySelector("#login-password");
+const loginPasswordToggle = document.querySelector("#login-password-toggle");
 const loginMessage = document.querySelector("#login-message");
 const passwordChangeForm = document.querySelector("#password-change-form");
 const passwordChangeMessage = document.querySelector("#password-change-message");
@@ -856,6 +858,7 @@ loginForm.addEventListener("submit", async (event) => {
       })
     });
     loginForm.reset();
+    setLoginPasswordVisibility(false);
     if (user.mustChangePassword) {
       loginForm.hidden = true;
       passwordChangeForm.hidden = false;
@@ -870,6 +873,16 @@ loginForm.addEventListener("submit", async (event) => {
   } finally {
     button.disabled = false;
   }
+});
+
+function setLoginPasswordVisibility(isVisible) {
+  loginPassword.type = isVisible ? "text" : "password";
+  loginPasswordToggle.setAttribute("aria-pressed", String(isVisible));
+  loginPasswordToggle.setAttribute("aria-label", isVisible ? "Hide password" : "Show password");
+}
+
+loginPasswordToggle.addEventListener("click", () => {
+  setLoginPasswordVisibility(loginPassword.type !== "text");
 });
 
 async function signOut() {

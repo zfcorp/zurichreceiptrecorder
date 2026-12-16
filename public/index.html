@@ -539,7 +539,16 @@
           <label for="login-username">Username</label>
           <input id="login-username" name="username" autocomplete="username" required autofocus>
           <label for="login-password">Password</label>
-          <input id="login-password" name="password" type="password" autocomplete="current-password" required>
+          <div class="password-input-wrap">
+            <input id="login-password" name="password" type="password" autocomplete="current-password" required>
+            <button class="password-visibility-toggle" id="login-password-toggle" type="button" aria-label="Show password" aria-controls="login-password" aria-pressed="false">
+              <svg viewBox="0 0 24 24" aria-hidden="true">
+                <path d="M2.5 12s3.5-6 9.5-6 9.5 6 9.5 6-3.5 6-9.5 6-9.5-6-9.5-6Z" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round"/>
+                <circle cx="12" cy="12" r="2.5" fill="none" stroke="currentColor" stroke-width="1.7"/>
+                <path class="password-eye-slash" d="m4 4 16 16" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/>
+              </svg>
+            </button>
+          </div>
           <button class="primary-button" id="login-button" type="submit">Sign in</button>
           <p class="login-message" id="login-message" role="status" aria-live="polite"></p>
         </form>
