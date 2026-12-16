@@ -19,6 +19,8 @@ const oneDriveConnectButton = document.querySelector("#onedrive-connect-button")
 const visitationForm = document.querySelector("#visitation-form");
 const visitationImageInput = document.querySelector("#visitation-images");
 const visitationFilterForm = document.querySelector("#visitation-filter-form");
+const visitationAreaFilter = document.querySelector("#visitation-filter-area");
+const visitationBranchFilter = document.querySelector("#visitation-filter-branch");
 const visitationList = document.querySelector("#visitation-list");
 const visitationCountOutput = document.querySelector("#visitation-count");
 const visitationImageCountOutput = document.querySelector("#visitation-image-count");
@@ -46,6 +48,7 @@ const appState = {
   module: "receipts",
   workspaceView: "module",
   visitations: [],
+  visitationFilters: { areas: [], branches: [] },
   organization: { units: [], users: [] }
 };
 
@@ -573,13 +576,52 @@ async function loadVisitations() {
       if (typeof value === "string" && value.trim()) params.set(key, value.trim());
     }
     const query = params.size ? `?${params}` : "";
-    const { visitations } = await api(`/api/visitations${query}`);
+    const { visitations, filters } = await api(`/api/visitations${query}`);
+    renderVisitationFilterOptions(filters);
     renderVisitations(visitations);
   } catch (error) {
     visitationList.replaceChildren(makeElement("div", "empty-state", error.message));
     visitationCountOutput.textContent = "—";
     visitationImageCountOutput.textContent = "—";
   }
+}
+
+function renderVisitationFilterOptions(filters) {
+  appState.visitationFilters = {
+    areas: filters.areas,
+    branches: filters.branches
+  };
+  const selectedAreaId = visitationAreaFilter.value;
+  visitationAreaFilter.replaceChildren(makeElement("option", "", "All areas"));
+  visitationAreaFilter.options[0].value = "";
+  for (const area of filters.areas) {
+    const option = makeElement("option", "", area.name);
+    option.value = String(area.id);
+    visitationAreaFilter.append(option);
+  }
+  visitationAreaFilter.value = filters.areas.some((area) => String(area.id) === selectedAreaId)
+    ? selectedAreaId
+    : "";
+  updateVisitationBranchOptions();
+}
+
+function updateVisitationBranchOptions() {
+  const selectedAreaId = visitationAreaFilter.value;
+  const selectedBranchId = visitationBranchFilter.value;
+  const branches = appState.visitationFilters.branches.filter((branch) =>
+    !selectedAreaId || String(branch.parentId) === selectedAreaId
+  );
+  visitationBranchFilter.replaceChildren(makeElement("option", "", "All branches"));
+  visitationBranchFilter.options[0].value = "";
+  for (const branch of branches) {
+    const option = makeElement("option", "", branch.name);
+    option.value = String(branch.id);
+    visitationBranchFilter.append(option);
+  }
+  visitationBranchFilter.disabled = branches.length === 0;
+  visitationBranchFilter.value = branches.some((branch) => String(branch.id) === selectedBranchId)
+    ? selectedBranchId
+    : "";
 }
 
 function renderVisitations(visitations) {
@@ -776,12 +818,14 @@ async function loadVisitationData() {
 }
 
 document.querySelector("#visitation-refresh-button").addEventListener("click", () => loadVisitationData());
+visitationAreaFilter.addEventListener("change", updateVisitationBranchOptions);
 visitationFilterForm.addEventListener("submit", (event) => {
   event.preventDefault();
   loadVisitations();
 });
 document.querySelector("#visitation-filter-clear").addEventListener("click", () => {
   visitationFilterForm.reset();
+  updateVisitationBranchOptions();
   loadVisitations();
 });
 

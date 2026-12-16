@@ -148,9 +148,9 @@ h1, h2 { font-family: Manrope, "Segoe UI", sans-serif; }
 .visitation-connection-status { margin: 5px 0 0; color: #27483d; font-size: 12px; font-weight: 600; }
 .visitation-help { margin: 7px 0 0; color: #8a9992; font-size: 10px; line-height: 1.5; }
 .visitation-upload-summary { min-height: 14px; margin: 8px 0 0; color: #3f785d; font-size: 11px; }
-.visitation-filter-grid { display: grid; grid-template-columns: minmax(0, 1.4fr) repeat(2, minmax(115px, .7fr)); gap: 10px; align-items: end; margin: 0 0 16px; }
+.visitation-filter-grid { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 10px; align-items: end; margin: 0 0 16px; }
 .visitation-filter-grid label { margin-bottom: 5px; color: #71817c; font-size: 10px; }
-.visitation-filter-grid input { height: 38px; font-size: 11px; }
+.visitation-filter-grid input, .visitation-filter-grid select { height: 38px; min-width: 0; padding: 0 9px; font-size: 11px; }
 .visitation-filter-actions { display: flex; grid-column: 1 / -1; justify-content: flex-end; gap: 8px; }
 .visitation-filter-actions .primary-button { margin: 0; }
 .visitation-filter-actions button { min-height: 36px; }
@@ -283,8 +283,7 @@ input:focus, textarea:focus, select:focus { border-color: #33a47f; box-shadow: 0
   .welcome::after { right: -115px; }
   .dashboard { grid-template-columns: 1fr; gap: 18px; }
   .visitation-module { grid-template-columns: 1fr; gap: 18px; }
-  .visitation-filter-grid { grid-template-columns: 1fr 1fr; }
-  .visitation-filter-grid > div:first-child { grid-column: 1 / -1; }
+  .visitation-filter-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .entry-card { padding: 22px 21px 17px; }
   .recent-card { min-height: auto; padding: 22px 21px 17px; }
   .receipt-list { max-height: 380px; }

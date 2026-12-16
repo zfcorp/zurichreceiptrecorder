@@ -1751,6 +1751,44 @@ app.delete("/api/admin/visitations/storage-connection", requirePermission("visit
   response.json({ connected: false });
 });
 
+async function getVisitationFilterUnits(userId) {
+  const rows = await database.prepare(`
+    WITH RECURSIVE accessible_units(id) AS (
+      SELECT organization_unit_id
+      FROM user_organization_units
+      WHERE user_id = ?
+      UNION
+      SELECT child.id
+      FROM organization_units child
+      JOIN accessible_units parent ON child.parent_id = parent.id
+    ),
+    available_units(id) AS (
+      SELECT id FROM accessible_units
+      UNION
+      SELECT unit.parent_id
+      FROM organization_units unit
+      JOIN accessible_units accessible ON accessible.id = unit.id
+      WHERE unit.unit_type = 'branch' AND unit.parent_id IS NOT NULL
+    )
+    SELECT id, name, unit_type, parent_id
+    FROM organization_units
+    WHERE id IN (SELECT id FROM available_units)
+      AND unit_type IN ('area', 'branch')
+    ORDER BY unit_type, name COLLATE NOCASE
+  `).all(userId);
+  return {
+    areas: rows.filter((unit) => unit.unit_type === "area").map((unit) => ({
+      id: Number(unit.id),
+      name: unit.name
+    })),
+    branches: rows.filter((unit) => unit.unit_type === "branch").map((unit) => ({
+      id: Number(unit.id),
+      name: unit.name,
+      parentId: Number(unit.parent_id)
+    }))
+  };
+}
+
 app.get("/api/visitations", requireAuth, async (request, response) => {
   const canReadAll = request.user.permissions.includes("visitations:read_all");
   const canReadOwn = request.user.permissions.includes("visitations:read_own");
@@ -1759,9 +1797,29 @@ app.get("/api/visitations", requireAuth, async (request, response) => {
   }
   const dateRange = readDateRange(request, response);
   if (!dateRange) return;
-  const search = request.query.search;
-  if (search !== undefined && (typeof search !== "string" || search.trim().length > 120)) {
-    return response.status(400).json({ error: "Search must be 120 characters or fewer." });
+  const filters = await getVisitationFilterUnits(request.user.id);
+  let selectedArea = null;
+  if (request.query.areaId !== undefined && request.query.areaId !== "") {
+    const areaId = request.query.areaId;
+    if (typeof areaId !== "string" || !/^\d+$/.test(areaId) ||
+        !Number.isSafeInteger(Number(areaId)) || Number(areaId) <= 0) {
+      return response.status(400).json({ error: "Select a valid area." });
+    }
+    selectedArea = filters.areas.find((area) => area.id === Number(areaId));
+    if (!selectedArea) return response.status(403).json({ error: "You cannot filter by an area outside your organization scope." });
+  }
+  let selectedBranch = null;
+  if (request.query.branchId !== undefined && request.query.branchId !== "") {
+    const branchId = request.query.branchId;
+    if (typeof branchId !== "string" || !/^\d+$/.test(branchId) ||
+        !Number.isSafeInteger(Number(branchId)) || Number(branchId) <= 0) {
+      return response.status(400).json({ error: "Select a valid branch." });
+    }
+    selectedBranch = filters.branches.find((branch) => branch.id === Number(branchId));
+    if (!selectedBranch) return response.status(403).json({ error: "You cannot filter by a branch outside your organization scope." });
+    if (selectedArea && selectedBranch.parentId !== selectedArea.id) {
+      return response.status(400).json({ error: "Select a branch within the selected area." });
+    }
   }
   const clauses = [`
     (
@@ -1792,15 +1850,20 @@ app.get("/api/visitations", requireAuth, async (request, response) => {
     values.to_date = dateRange.toDate;
     clauses.push("v.visit_date <= @to_date");
   }
-  if (typeof search === "string" && search.trim()) {
-    values.search = `%${escapeLike(search.trim())}%`;
-    const searchableColumns = [
-      "v.client_name", "v.branch", "v.contact_person", "v.location", "v.notes",
-      "v.created_by_name", "organization_units.name", "organization_parent.name"
-    ];
-    clauses.push(`(${searchableColumns
-      .map((column) => `${column} LIKE @search ESCAPE char(92) COLLATE NOCASE`)
-      .join(" OR ")})`);
+  if (selectedArea) {
+    values.filter_area_id = selectedArea.id;
+    clauses.push(`(
+      v.organization_unit_id = @filter_area_id OR EXISTS (
+        SELECT 1 FROM organization_units filter_branch
+        WHERE filter_branch.id = v.organization_unit_id
+          AND filter_branch.parent_id = @filter_area_id
+          AND filter_branch.unit_type = 'branch'
+      )
+    )`);
+  }
+  if (selectedBranch) {
+    values.filter_branch_id = selectedBranch.id;
+    clauses.push("v.organization_unit_id = @filter_branch_id");
   }
   const rows = await database.prepare(`
     SELECT v.id, CAST(v.visit_date AS TEXT) AS visit_date,
@@ -1844,7 +1907,7 @@ app.get("/api/visitations", requireAuth, async (request, response) => {
       canDelete: request.user.permissions.includes(row.created_by === request.user.id ? "visitations:delete_own" : "visitations:delete_all")
     });
   }
-  response.json({ visitations });
+  response.json({ visitations, filters });
 });
 
 app.post("/api/visitations", requirePermission("visitations:create"), async (request, response) => {

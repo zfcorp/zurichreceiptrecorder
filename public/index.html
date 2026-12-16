@@ -221,8 +221,16 @@
           </div>
           <form id="visitation-filter-form" class="visitation-filter-grid">
             <div>
-              <label for="visitation-filter-search">Search proofs</label>
-              <input id="visitation-filter-search" name="search" type="search" maxlength="120" placeholder="Client, staff member, area or branch">
+              <label for="visitation-filter-area">Area</label>
+              <select id="visitation-filter-area" name="areaId">
+                <option value="">All areas</option>
+              </select>
+            </div>
+            <div>
+              <label for="visitation-filter-branch">Branch</label>
+              <select id="visitation-filter-branch" name="branchId" disabled>
+                <option value="">All branches</option>
+              </select>
             </div>
             <div>
               <label for="visitation-filter-from">Date from</label>

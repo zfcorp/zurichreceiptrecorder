@@ -92,7 +92,8 @@ test("homepage redirects to the static app shell", async () => {
   assert.match(html, /Zurich Finance Corporation/);
   assert.match(html, /id="receipt-image"[^>]*required/);
   assert.match(html, /id="visitation-filter-form"/);
-  assert.match(html, /id="visitation-filter-search"/);
+  assert.match(html, /id="visitation-filter-area"/);
+  assert.match(html, /id="visitation-filter-branch"/);
   assert.match(html, /id="visitation-filter-from"/);
   assert.match(html, /id="visitation-filter-to"/);
   assert.match(html, /data-admin-open="organization"/);
@@ -1354,6 +1355,11 @@ test("organization assignments scope receipts and visitations and tag new receip
   const visitationList = await json(await fetch(`${baseUrl}/api/visitations`, {
     headers: { cookie: readerCookie }
   }));
+  assert.ok(visitationList.filters.areas.some((area) => area.id === areaNorthId));
+  assert.ok(visitationList.filters.areas.some((area) => area.id === areaSouthId));
+  assert.ok(visitationList.filters.branches.some((branch) => branch.id === branchNorthOneId));
+  assert.ok(visitationList.filters.branches.some((branch) => branch.id === branchSouthOneId));
+  assert.ok(!visitationList.filters.branches.some((branch) => branch.id === branchSouthTwoId));
   const visitationNames = visitationList.visitations.map((visitation) => visitation.clientName);
   for (const name of ["ORG-VISIT-NORTH-1", "ORG-VISIT-NORTH-2", "ORG-VISIT-SOUTH-1", "ORG-VISIT-LEGACY"]) {
     assert.ok(visitationNames.includes(name), `${name} should be visible in the combined assigned scopes`);
@@ -1364,13 +1370,26 @@ test("organization assignments scope receipts and visitations and tag new receip
   }));
   assert.ok(headOfficeVisitations.visitations.some((visitation) => visitation.clientName === "ORG-VISIT-SOUTH-2"));
   const filteredVisitations = await json(await fetch(
-    `${baseUrl}/api/visitations?search=ORG-VISIT-NORTH-1&from=2026-10-14&to=2026-10-14`,
+    `${baseUrl}/api/visitations?areaId=${areaNorthId}&branchId=${branchNorthOneId}&from=2026-10-14&to=2026-10-14`,
     { headers: { cookie: readerCookie } }
   ));
   assert.deepEqual(filteredVisitations.visitations.map((visitation) => visitation.clientName), [
     "ORG-VISIT-NORTH-1"
   ]);
   assert.match(filteredVisitations.visitations[0].date, /^\d{4}-\d{2}-\d{2}$/);
+  const filteredAreaVisitations = await json(await fetch(
+    `${baseUrl}/api/visitations?areaId=${areaNorthId}`,
+    { headers: { cookie: readerCookie } }
+  ));
+  assert.deepEqual(filteredAreaVisitations.visitations.map((visitation) => visitation.clientName), [
+    "ORG-VISIT-NORTH-2",
+    "ORG-VISIT-NORTH-1"
+  ]);
+  const inaccessibleBranch = await fetch(
+    `${baseUrl}/api/visitations?branchId=${branchSouthTwoId}`,
+    { headers: { cookie: readerCookie } }
+  );
+  assert.equal(inaccessibleBranch.status, 403);
   const invalidVisitationRange = await fetch(
     `${baseUrl}/api/visitations?from=2026-10-15&to=2026-10-14`,
     { headers: { cookie: readerCookie } }
