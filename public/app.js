@@ -2,6 +2,7 @@ const body = document.body;
 const workspaceFrame = document.querySelector(".workspace-frame");
 const workspaceSidebar = document.querySelector("#workspace-sidebar");
 const sidebarToggle = document.querySelector("#sidebar-toggle");
+const sidebarBackdrop = document.querySelector("#sidebar-backdrop");
 const loginScreen = document.querySelector("#login-screen");
 const loginForm = document.querySelector("#login-form");
 const loginPassword = document.querySelector("#login-password");
@@ -61,16 +62,26 @@ const appState = {
 const mobileNavigationMedia = window.matchMedia("(max-width: 760px)");
 
 function setSidebarExpanded(expanded) {
-  if (!expanded && workspaceSidebar.contains(document.activeElement)) sidebarToggle.focus();
+  if (!expanded && (workspaceSidebar.contains(document.activeElement) || document.activeElement === sidebarBackdrop)) {
+    sidebarToggle.focus();
+  }
   workspaceFrame.classList.toggle("sidebar-collapsed", !expanded);
   sidebarToggle.setAttribute("aria-expanded", String(expanded));
   sidebarToggle.setAttribute("aria-label", expanded ? "Hide workspace navigation" : "Show workspace navigation");
   sidebarToggle.title = expanded ? "Hide workspace navigation" : "Show workspace navigation";
+  sidebarBackdrop.hidden = !expanded;
+  body.classList.toggle("sidebar-open", expanded);
 }
 
 setSidebarExpanded(!mobileNavigationMedia.matches);
 sidebarToggle.addEventListener("click", () => {
   setSidebarExpanded(sidebarToggle.getAttribute("aria-expanded") !== "true");
+});
+sidebarBackdrop.addEventListener("click", () => setSidebarExpanded(false));
+document.addEventListener("keydown", (event) => {
+  if (event.key === "Escape" && sidebarToggle.getAttribute("aria-expanded") === "true") {
+    setSidebarExpanded(false);
+  }
 });
 mobileNavigationMedia.addEventListener("change", (event) => {
   if (event.matches) setSidebarExpanded(false);
@@ -113,24 +124,17 @@ function setAuthenticated(user) {
     appState.workspaceView = "module";
   }
   body.classList.toggle("authenticated", Boolean(user));
+  document.querySelector("#account-name").hidden = !user;
   document.querySelector("#session-button-label").textContent = user
     ? user.displayName
-    : "Sign in";
-  document.querySelector("#account-button").title = user
-    ? `${user.displayName} · ${user.groupName} (open profile)`
-    : "Sign in to Zurich Finance Corporation";
-  document.querySelector("#account-button").setAttribute("aria-expanded", "false");
-  document.querySelector("#account-profile-menu").hidden = true;
-  document.querySelector("#account-profile-name").textContent = user?.displayName || "";
-  document.querySelector("#account-profile-group").textContent = user?.groupName || "";
+    : "";
+  document.querySelector("#account-name").title = user ? `${user.displayName} · ${user.groupName}` : "";
   document.querySelector(".dashboard").hidden = !user;
   const hasAdministration = user && [
     "users:manage", "groups:manage", "fields:manage", "particulars:manage", "visitations:settings_manage"
   ].some(userHas);
   const sidebarAdminLink = document.querySelector("#sidebar-admin-link");
-  const sidebarUserName = document.querySelector("#sidebar-user-name");
   if (sidebarAdminLink) sidebarAdminLink.hidden = !hasAdministration;
-  if (sidebarUserName) sidebarUserName.textContent = user ? user.displayName : "Sign in to begin";
   document.querySelector(".entry-card").hidden = !userHas("receipts:create");
   exportPanel.hidden = !userHas("receipts:export");
   showAdminPanes();
@@ -195,7 +199,7 @@ document.querySelectorAll(".module-tab").forEach((tab) => {
   tab.addEventListener("click", async () => {
     appState.module = tab.dataset.module;
     showModule();
-    if (mobileNavigationMedia.matches) setSidebarExpanded(false);
+    setSidebarExpanded(false);
     if (appState.module === "visitation") await loadVisitationData();
   });
 });
@@ -206,7 +210,7 @@ document.querySelector("#sidebar-admin-link").addEventListener("click", () => {
   appState.workspaceView = "admin";
   showAdminPanes();
   showWorkspaceView();
-  if (mobileNavigationMedia.matches) setSidebarExpanded(false);
+  setSidebarExpanded(false);
 });
 
 function makeElement(tag, className, text) {
@@ -919,29 +923,7 @@ async function signOut() {
   }
 }
 
-document.querySelector("#account-button").addEventListener("click", () => {
-  if (!appState.user) {
-    loginForm.elements.username.focus();
-    return;
-  }
-  const menu = document.querySelector("#account-profile-menu");
-  const isExpanded = document.querySelector("#account-button").getAttribute("aria-expanded") === "true";
-  menu.hidden = isExpanded;
-  document.querySelector("#account-button").setAttribute("aria-expanded", String(!isExpanded));
-});
 document.querySelector("#account-signout-button").addEventListener("click", signOut);
-document.addEventListener("click", (event) => {
-  if (!document.querySelector(".account-control").contains(event.target)) {
-    document.querySelector("#account-profile-menu").hidden = true;
-    document.querySelector("#account-button").setAttribute("aria-expanded", "false");
-  }
-});
-document.addEventListener("keydown", (event) => {
-  if (event.key === "Escape") {
-    document.querySelector("#account-profile-menu").hidden = true;
-    document.querySelector("#account-button").setAttribute("aria-expanded", "false");
-  }
-});
 
 function fillSelect(select, options, blankLabel) {
   select.replaceChildren();

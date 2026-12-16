@@ -13,40 +13,26 @@
   </head>
   <body>
     <header class="topbar">
-      <a class="brand" href="/" aria-label="Zurich Finance Corporation home">
-        <img class="brand-logo" src="/icon.svg" alt="">
-        <span>Zurich Finance Corporation<span class="brand-light"></span></span>
-      </a>
-      <div class="topbar-actions">
-        <button class="sidebar-toggle" id="sidebar-toggle" type="button" aria-label="Hide workspace navigation" aria-expanded="true" aria-controls="workspace-sidebar" title="Hide workspace navigation">
-          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 6h16M4 12h16M4 18h16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg>
-        </button>
-        <div class="account-control">
-          <button class="account-button" id="account-button" type="button" aria-expanded="false" aria-controls="account-profile-menu">
-            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3 5 6v5c0 4.5 3 8.1 7 10 4-1.9 7-5.5 7-10V6l-7-3Z" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round"/><path d="m9 12 2 2 4-4" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/></svg>
-            <span id="session-button-label">Sign in</span>
-          </button>
-          <section class="account-profile-menu" id="account-profile-menu" aria-label="Profile" hidden>
-            <div class="account-profile-details">
-              <strong id="account-profile-name"></strong>
-              <span id="account-profile-group"></span>
-            </div>
-            <button class="secondary-button account-signout-button" id="account-signout-button" type="button">Sign out</button>
-          </section>
-        </div>
+      <button class="sidebar-toggle" id="sidebar-toggle" type="button" aria-label="Hide workspace navigation" aria-expanded="true" aria-controls="workspace-sidebar" title="Hide workspace navigation">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 6h16M4 12h16M4 18h16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg>
+      </button>
+      <div class="account-name" id="account-name" hidden>
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3 5 6v5c0 4.5 3 8.1 7 10 4-1.9 7-5.5 7-10V6l-7-3Z" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round"/><path d="m9 12 2 2 4-4" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/></svg>
+        <span id="session-button-label"></span>
       </div>
     </header>
+    <button class="sidebar-backdrop" id="sidebar-backdrop" type="button" aria-label="Close workspace navigation" hidden></button>
 
     <main class="page-shell">
       <div class="workspace-frame">
         <aside class="workspace-sidebar" id="workspace-sidebar" aria-label="Workspace navigation">
-          <div class="sidebar-brand">
+          <a class="sidebar-brand" href="/" aria-label="Zurich Finance Corporation home">
             <img class="sidebar-brand-logo" src="/icon.svg" alt="">
             <div>
-              <strong>ZFC Workspace</strong>
+              <strong>Zurich Finance Corporation</strong>
               <span>Finance operations</span>
             </div>
-          </div>
+          </a>
           <div class="sidebar-divider"></div>
           <p class="sidebar-label">MODULES</p>
           <nav class="sidebar-nav">
@@ -74,10 +60,7 @@
               <span>Administration</span>
               <span class="sidebar-nav-arrow" aria-hidden="true">›</span>
             </button>
-            <div class="sidebar-user">
-              <span class="sidebar-user-dot"></span>
-              <span id="sidebar-user-name">Sign in to begin</span>
-            </div>
+            <button class="secondary-button sidebar-signout-button" id="account-signout-button" type="button">Sign out</button>
           </div>
         </aside>
         <div class="workspace-main">
