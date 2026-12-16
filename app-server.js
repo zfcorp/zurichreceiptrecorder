@@ -28,7 +28,13 @@ const permissions = [
   { key: "users:manage", label: "Manage user accounts" },
   { key: "groups:manage", label: "Manage user groups and permissions" },
   { key: "fields:manage", label: "Manage custom receipt fields" },
-  { key: "particulars:manage", label: "Manage receipt particulars" }
+  { key: "particulars:manage", label: "Manage receipt particulars" },
+  { key: "visitations:create", label: "Create client visitation proofs" },
+  { key: "visitations:read_own", label: "View own client visitation proofs" },
+  { key: "visitations:read_all", label: "View all client visitation proofs" },
+  { key: "visitations:delete_own", label: "Delete own client visitation proofs" },
+  { key: "visitations:delete_all", label: "Delete any client visitation proof" },
+  { key: "visitations:settings_manage", label: "Manage client visitation setup" }
 ];
 const validPermissionKeys = new Set(permissions.map((permission) => permission.key));
 
@@ -60,8 +66,11 @@ const defaultGroups = [
   },
   {
     name: "Field Officer",
-    description: "Create receipts and view receipts entered by this user.",
-    permissions: ["receipts:create", "receipts:read_own"],
+    description: "Create receipts and client visitation proofs, and view records entered by this user.",
+    permissions: [
+      "receipts:create", "receipts:read_own",
+      "visitations:create", "visitations:read_own", "visitations:delete_own"
+    ],
     isSystem: true
   },
   {
@@ -110,10 +119,51 @@ async function initializeStorage() {
     "SELECT id, permissions_json FROM groups WHERE name = 'System Admin'"
   ).get();
   const adminPermissions = JSON.parse(adminGroup.permissions_json);
-  if (!adminPermissions.includes("particulars:manage")) {
-    adminPermissions.push("particulars:manage");
+  let adminPermissionsChanged = false;
+  for (const permission of permissions.map((item) => item.key)) {
+    if (!adminPermissions.includes(permission)) {
+      adminPermissions.push(permission);
+      adminPermissionsChanged = true;
+    }
+  }
+  if (adminPermissionsChanged) {
     await database.prepare("UPDATE groups SET permissions_json = ? WHERE id = ?")
       .run(JSON.stringify(adminPermissions), adminGroup.id);
+  }
+  const fieldOfficerGroup = await database.prepare(
+    "SELECT id, permissions_json FROM groups WHERE name = 'Field Officer'"
+  ).get();
+  if (fieldOfficerGroup) {
+    const fieldOfficerPermissions = JSON.parse(fieldOfficerGroup.permissions_json);
+    const expectedFieldOfficerPermissions = [
+      "receipts:create", "receipts:read_own",
+      "visitations:create", "visitations:read_own", "visitations:delete_own"
+    ];
+    let fieldOfficerPermissionsChanged = false;
+    for (const permission of expectedFieldOfficerPermissions) {
+      if (!fieldOfficerPermissions.includes(permission)) {
+        fieldOfficerPermissions.push(permission);
+        fieldOfficerPermissionsChanged = true;
+      }
+    }
+    if (fieldOfficerPermissionsChanged) {
+      await database.prepare("UPDATE groups SET permissions_json = ? WHERE id = ?")
+        .run(JSON.stringify(fieldOfficerPermissions), fieldOfficerGroup.id);
+    }
+  }
+  const visitationSettings = await database.prepare(
+    "SELECT id FROM client_visitation_settings WHERE id = 1"
+  ).get();
+  if (!visitationSettings) {
+    await database.prepare(
+      "INSERT INTO client_visitation_settings (id, share_url, drive_id, folder_id, folder_name) VALUES (1, '', '', '', '')"
+    ).run();
+  }
+  for (const [sortOrder, label] of ["Head Office", "Branch 1", "Branch 2"].entries()) {
+    await database.prepare(`
+      INSERT OR IGNORE INTO client_visitation_branches (name, sort_order)
+      VALUES (?, ?)
+    `).run(label, sortOrder);
   }
   if (!await database.prepare("SELECT id FROM users WHERE username = ? COLLATE NOCASE").get(bootstrapUsername)) {
     const password = hashPassword(bootstrapPassword);
@@ -192,6 +242,9 @@ function requirePermission(permission) {
 }
 
 
+// Use the least-privileged delegated file scope. The signed-in user can still
+// upload to SharePoint files/folders they can access, while normal staff are
+// not prompted for the tenant-wide Files.ReadWrite.All admin-only permission.
 const MICROSOFT_SCOPES = "offline_access User.Read Files.ReadWrite";
 const MICROSOFT_AUTHORITY = "https://login.microsoftonline.com/organizations/oauth2/v2.0";
 const MAX_RECEIPT_IMAGE_BYTES = 15 * 1024 * 1024;
@@ -660,6 +713,408 @@ async function uploadReceiptImage(dataUrl, originalName, displayName) {
   }
 }
 
+const ZURICH_MICROSOFT_DOMAIN = "@zurichfinance.com.ph";
+const MAX_VISITATION_FILE_BYTES = 15 * 1024 * 1024;
+const MAX_VISITATION_FILE_CHUNK_BYTES = 2.5 * 1024 * 1024;
+const MAX_VISITATION_FILES = 10;
+const visitationImageTypes = new Map([
+  [".jpg", { type: "image/jpeg", acceptedTypes: ["image/jpeg"] }],
+  [".jpeg", { type: "image/jpeg", acceptedTypes: ["image/jpeg"] }],
+  [".png", { type: "image/png", acceptedTypes: ["image/png"] }],
+  [".webp", { type: "image/webp", acceptedTypes: ["image/webp"] }],
+  [".gif", { type: "image/gif", acceptedTypes: ["image/gif"] }],
+  [".heic", { type: "image/heic", acceptedTypes: ["image/heic"] }]
+]);
+
+function validateVisitationImage(name, type, size) {
+  if (!Number.isSafeInteger(size) || size < 1 || size > MAX_VISITATION_FILE_BYTES) {
+    throw imageInputError("Client visitation images must be 15 MB or smaller.");
+  }
+  if (typeof name !== "string" || !name.trim() || name.length > 255) {
+    throw imageInputError("Choose a valid image file.");
+  }
+  const extension = path.extname(name).toLowerCase();
+  const supported = visitationImageTypes.get(extension);
+  if (!supported || (type && !supported.acceptedTypes.includes(type))) {
+    throw imageInputError("Choose a JPG, JPEG, PNG, WebP, GIF, or HEIC image.");
+  }
+  return supported;
+}
+
+async function getVisitationSettings() {
+  return (await database.prepare(
+    "SELECT id, share_url, drive_id, folder_id, folder_name FROM client_visitation_settings WHERE id = 1"
+  ).get()) || { id: 1, share_url: "", drive_id: "", folder_id: "", folder_name: "" };
+}
+
+function normalizeVisitationEmail(accountEmail) {
+  return String(accountEmail || "").trim().toLowerCase();
+}
+
+async function getVisitationUserConnection(userId) {
+  return database.prepare(`
+    SELECT user_id, account_email, connected_at
+    FROM client_visitation_user_connections WHERE user_id = ?
+  `).get(userId);
+}
+
+async function getVisitationAccountAuth(accountEmail) {
+  return database.prepare(`
+    SELECT account_email, access_token, refresh_token, expires_at
+    FROM client_visitation_microsoft_accounts WHERE account_email = ?
+  `).get(normalizeVisitationEmail(accountEmail));
+}
+
+async function saveVisitationAccountTokens(tokens, accountEmail) {
+  const normalizedEmail = normalizeVisitationEmail(accountEmail);
+  const existing = await getVisitationAccountAuth(normalizedEmail);
+  const values = {
+    account_email: normalizedEmail,
+    access_token: tokens.access_token,
+    refresh_token: tokens.refresh_token || existing?.refresh_token,
+    expires_at: tokens.expires_at || Date.now() + Number(tokens.expires_in || 3600) * 1000
+  };
+  if (!normalizedEmail || !values.refresh_token) {
+    throw new Error("Microsoft did not return a refresh token. Reconnect and approve offline access.");
+  }
+  await database.prepare(`
+    INSERT INTO client_visitation_microsoft_accounts (account_email, access_token, refresh_token, expires_at)
+    VALUES (@account_email, @access_token, @refresh_token, @expires_at)
+    ON CONFLICT (account_email) DO UPDATE SET
+      access_token = excluded.access_token,
+      refresh_token = excluded.refresh_token,
+      expires_at = excluded.expires_at,
+      updated_at = CURRENT_TIMESTAMP
+  `).run(values);
+  return values;
+}
+
+async function saveVisitationUserConnection(userId, accountEmail) {
+  await database.prepare(`
+    INSERT INTO client_visitation_user_connections (user_id, account_email)
+    VALUES (?, ?)
+    ON CONFLICT (user_id) DO UPDATE SET
+      account_email = excluded.account_email,
+      connected_at = CURRENT_TIMESTAMP
+  `).run(userId, normalizeVisitationEmail(accountEmail));
+}
+
+async function getVisitationAccessToken(userId = null, accountEmail = null) {
+  const requestedEmail = accountEmail
+    ? normalizeVisitationEmail(accountEmail)
+    : normalizeVisitationEmail((await getVisitationUserConnection(userId))?.account_email);
+  const saved = await getVisitationAccountAuth(requestedEmail);
+  if (!saved) {
+    throw new Error(requestedEmail
+      ? `The corporate account ${requestedEmail} is not linked. Connect it again.`
+      : "Link your @zurichfinance.com.ph Microsoft account before using this module.");
+  }
+  if (saved.access_token && Number(saved.expires_at) > Date.now() + 60000) return saved.access_token;
+  const body = new URLSearchParams({
+    client_id: process.env.MICROSOFT_CLIENT_ID || "",
+    client_secret: process.env.MICROSOFT_CLIENT_SECRET || "",
+    grant_type: "refresh_token",
+    refresh_token: saved.refresh_token,
+    scope: MICROSOFT_SCOPES
+  });
+  const response = await fetch(`${MICROSOFT_AUTHORITY}/token`, {
+    method: "POST", headers: { "Content-Type": "application/x-www-form-urlencoded" },
+    body, cache: "no-store"
+  });
+  const data = await response.json();
+  if (!response.ok) throw new Error(data.error_description || data.error || "Could not refresh Microsoft access.");
+  await saveVisitationAccountTokens(data, saved.account_email);
+  return data.access_token;
+}
+
+async function visitationGraphRequest(pathname, options = {}, userId = null, accountEmail = null) {
+  const token = await getVisitationAccessToken(userId, accountEmail);
+  const headers = new Headers(options.headers || {});
+  headers.set("Authorization", `Bearer ${token}`);
+  return fetch(`https://graph.microsoft.com/v1.0${pathname}`, { ...options, headers, cache: "no-store" });
+}
+
+function encodeSharePointSharingUrl(shareUrl) {
+  const encoded = Buffer.from(shareUrl, "utf8").toString("base64")
+    .replace(/=+$/g, "")
+    .replace(/\//g, "_")
+    .replace(/\+/g, "-");
+  return `u!${encoded}`;
+}
+
+async function resolveVisitationFolder(userId = null, accountEmail = null, { verify = true } = {}) {
+  const settings = await getVisitationSettings();
+  if (!settings.share_url) {
+    throw imageInputError("The Proof of Client Visitation SharePoint folder has not been configured yet.", 503);
+  }
+  if (settings.drive_id && settings.folder_id) {
+    if (!verify) return settings;
+    const check = await visitationGraphRequest(
+      `/drives/${encodeURIComponent(settings.drive_id)}/items/${encodeURIComponent(settings.folder_id)}?$select=id,name,folder`,
+      {}, userId, accountEmail
+    );
+    if (check.ok) return settings;
+    if (check.status !== 404) {
+      const result = await check.json().catch(() => ({}));
+      throw new Error(result.error?.message || "Could not access the configured SharePoint folder.");
+    }
+  }
+  const sharePath = `/shares/${encodeURIComponent(encodeSharePointSharingUrl(settings.share_url))}/driveItem?$select=id,name,folder,parentReference,webUrl`;
+  const response = await visitationGraphRequest(sharePath, {}, userId, accountEmail);
+  const item = await response.json().catch(() => ({}));
+  if (!response.ok || !item.folder || typeof item.parentReference?.driveId !== "string") {
+    throw new Error(item.error?.message || "Could not resolve the configured SharePoint folder.");
+  }
+  const updated = {
+    share_url: settings.share_url,
+    drive_id: item.parentReference.driveId,
+    folder_id: item.id,
+    folder_name: item.name
+  };
+  await database.prepare(`
+    UPDATE client_visitation_settings
+    SET share_url = @share_url, drive_id = @drive_id, folder_id = @folder_id,
+      folder_name = @folder_name, updated_at = CURRENT_TIMESTAMP
+    WHERE id = 1
+  `).run(updated);
+  return updated;
+}
+
+function sharePointFolderName(value, fallback = "General") {
+  const safeName = String(value || fallback)
+    .replace(/[~"#%&*:<>?\/\\{|}]/g, "-")
+    .replace(/[. ]+$/g, "")
+    .trim();
+  return (safeName || fallback).slice(0, 80);
+}
+
+async function ensureDriveFolder(driveId, parentId, name, userId = null, accountEmail = null) {
+  const encodedName = encodeURIComponent(name);
+  const checkPath = `/drives/${encodeURIComponent(driveId)}/items/${encodeURIComponent(parentId)}:/${encodedName}?$select=id,name,folder`;
+  let check = await visitationGraphRequest(checkPath, {}, userId, accountEmail);
+  if (check.status === 404) {
+    const created = await visitationGraphRequest(
+      `/drives/${encodeURIComponent(driveId)}/items/${encodeURIComponent(parentId)}/children`,
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          name,
+          folder: {},
+          "@microsoft.graph.conflictBehavior": "fail"
+        })
+      }, userId, accountEmail
+    );
+    if (created.status !== 409 && !created.ok) {
+      throw new Error(`Could not create the SharePoint folder "${name}": ${await created.text()}`);
+    }
+    check = created.status === 409 ? await visitationGraphRequest(checkPath, {}, userId, accountEmail) : created;
+  }
+  const folder = await check.json().catch(() => ({}));
+  if (!check.ok || !folder.folder || typeof folder.id !== "string") {
+    throw new Error(folder.error?.message || `Could not access the SharePoint folder "${name}".`);
+  }
+  return folder.id;
+}
+
+async function ensureVisitationUserFolder(displayName, branchName, userId = null, accountEmail = null) {
+  const settings = await resolveVisitationFolder(userId, accountEmail);
+  const branchFolderName = sharePointFolderName(branchName, "General");
+  const userFolderName = sharePointFolderName(displayName, "Staff");
+  const branchFolderId = await ensureDriveFolder(settings.drive_id, settings.folder_id, branchFolderName, userId, accountEmail);
+  const userFolderId = await ensureDriveFolder(settings.drive_id, branchFolderId, userFolderName, userId, accountEmail);
+  return {
+    driveId: settings.drive_id,
+    folderId: userFolderId,
+    path: `${branchFolderName}/${userFolderName}`
+  };
+}
+
+function signVisitationUploadToken(payload) {
+  const encoded = Buffer.from(JSON.stringify(payload)).toString("base64url");
+  const signature = crypto.createHmac("sha256", sessionSecret).update(encoded).digest("base64url");
+  return `${encoded}.${signature}`;
+}
+
+function readVisitationUploadToken(token, userId) {
+  if (typeof token !== "string") throw imageInputError("The image upload session is invalid. Please choose the images again.");
+  const [encoded, signature] = token.split(".");
+  if (!encoded || !signature) throw imageInputError("The image upload session is invalid. Please choose the images again.");
+  const expected = crypto.createHmac("sha256", sessionSecret).update(encoded).digest();
+  let actual;
+  try {
+    actual = Buffer.from(signature, "base64url");
+  } catch {
+    throw imageInputError("The image upload session is invalid. Please choose the images again.");
+  }
+  if (actual.length !== expected.length || !crypto.timingSafeEqual(actual, expected)) {
+    throw imageInputError("The image upload session is invalid. Please choose the images again.");
+  }
+  let payload;
+  try {
+    payload = JSON.parse(Buffer.from(encoded, "base64url").toString("utf8"));
+  } catch {
+    throw imageInputError("The image upload session is invalid. Please choose the images again.");
+  }
+  if (payload.userId !== userId) throw imageInputError("This image upload session belongs to another user.", 403);
+  if (!Number.isSafeInteger(payload.expiresAt) || payload.expiresAt <= Date.now()) {
+    throw imageInputError("The image upload session expired. Please choose the images again.");
+  }
+  return payload;
+}
+
+async function createVisitationUploadSession(request) {
+  const { name, type, size, branch } = request.body || {};
+  if (!request.user.permissions.includes("visitations:create")) {
+    throw imageInputError("Your user group cannot create client visitation proofs.", 403);
+  }
+  const attachment = validateVisitationImage(name, type, size);
+  const connection = await getVisitationUserConnection(request.user.id);
+  if (!connection) throw imageInputError("Link your @zurichfinance.com.ph Microsoft account first.", 403);
+  if (!process.env.MICROSOFT_CLIENT_ID || !process.env.MICROSOFT_CLIENT_SECRET) {
+    throw imageInputError("Microsoft credentials are not configured on the server.", 503);
+  }
+  const folder = await ensureVisitationUserFolder(
+    request.user.displayName,
+    branch,
+    request.user.id,
+    connection.account_email
+  );
+  const safeName = name.replace(/[^A-Za-z0-9._-]/g, "_").slice(-90) || "visitation-image";
+  const filename = `${Date.now()}-${crypto.randomUUID()}-${safeName}`;
+  const sessionResponse = await visitationGraphRequest(
+    `/drives/${encodeURIComponent(folder.driveId)}/items/${encodeURIComponent(folder.folderId)}:/${encodeURIComponent(filename)}:/createUploadSession`,
+    {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ item: { "@microsoft.graph.conflictBehavior": "rename" } })
+    },
+    request.user.id,
+    connection.account_email
+  );
+  const session = await sessionResponse.json().catch(() => ({}));
+  if (!sessionResponse.ok || typeof session.uploadUrl !== "string") {
+    throw new Error(session.error?.message || "Could not start a SharePoint image upload.");
+  }
+  const expiresAt = Date.parse(session.expirationDateTime);
+  if (!Number.isSafeInteger(expiresAt) || expiresAt <= Date.now()) {
+    throw new Error("Microsoft returned an invalid SharePoint upload session.");
+  }
+  const uploadToken = signVisitationUploadToken({
+    uploadUrl: session.uploadUrl,
+    fileName: filename,
+    originalName: name.trim(),
+    folderId: folder.folderId,
+    driveId: folder.driveId,
+    folderPath: folder.path,
+    size,
+    type: attachment.type,
+    userId: request.user.id,
+    accountEmail: connection.account_email,
+    expiresAt
+  });
+  return { uploadToken, chunkSize: MAX_VISITATION_FILE_CHUNK_BYTES };
+}
+
+async function deleteVisitationFile(fileId, driveId, accountEmail, notFoundIsSuccess = true) {
+  const response = await visitationGraphRequest(
+    `/drives/${encodeURIComponent(driveId)}/items/${encodeURIComponent(fileId)}`,
+    { method: "DELETE" },
+    null,
+    accountEmail
+  );
+  if (!response.ok && !(response.status === 404 && notFoundIsSuccess)) {
+    throw new Error(`Could not remove the unused SharePoint image: ${await response.text()}`);
+  }
+}
+
+async function completeVisitationUpload(uploadToken, fileId, userId) {
+  const session = readVisitationUploadToken(uploadToken, userId);
+  if (typeof fileId !== "string" || !fileId || fileId.length > 1024) {
+    throw imageInputError("The uploaded SharePoint image could not be identified.");
+  }
+  const itemResponse = await visitationGraphRequest(
+    `/drives/${encodeURIComponent(session.driveId)}/items/${encodeURIComponent(fileId)}?$select=id,name,size,parentReference`,
+    {},
+    userId,
+    session.accountEmail
+  );
+  const item = await itemResponse.json().catch(() => ({}));
+  if (!itemResponse.ok || item.name !== session.fileName || Number(item.size) !== session.size ||
+      item.parentReference?.driveId !== session.driveId || item.parentReference?.id !== session.folderId) {
+    throw imageInputError("The uploaded image could not be verified in the SharePoint folder.");
+  }
+  const existingAttachment = await database.prepare(
+    "SELECT id FROM client_visitation_attachments WHERE file_id = ?"
+  ).get(fileId);
+  if (existingAttachment) {
+    try {
+      await deleteVisitationFile(fileId, session.driveId, session.accountEmail);
+    } catch (cleanupError) {
+      throw new Error(`This image is already attached to another record. ${cleanupError instanceof Error ? cleanupError.message : ""}`);
+    }
+    throw imageInputError("This image is already attached to another record.");
+  }
+  return {
+    fileId,
+    driveId: session.driveId,
+    webUrl: null,
+    name: session.originalName,
+    type: session.type,
+    size: session.size,
+    accountEmail: session.accountEmail
+  };
+}
+
+async function uploadVisitationImageChunk(request, response) {
+  const token = request.headers["x-visitation-upload-token"];
+  let session;
+  try {
+    session = readVisitationUploadToken(token, request.user.id);
+  } catch (error) {
+    const statusCode = error?.statusCode === 403 ? 403 : 400;
+    return response.status(statusCode).json({ error: error.message });
+  }
+  const range = request.headers["content-range"];
+  const match = typeof range === "string" && range.match(/^bytes (\d+)-(\d+)\/(\d+)$/);
+  const body = request.body;
+  if (!match || !Buffer.isBuffer(body)) {
+    return response.status(400).json({ error: "The image upload chunk is invalid." });
+  }
+  const start = Number(match[1]);
+  const end = Number(match[2]);
+  const total = Number(match[3]);
+  const chunkLength = end - start + 1;
+  if (total !== session.size || start < 0 || end < start || end >= total ||
+      chunkLength !== body.length || chunkLength > MAX_VISITATION_FILE_CHUNK_BYTES ||
+      (start !== 0 && start % MAX_VISITATION_FILE_CHUNK_BYTES !== 0) ||
+      (end !== total - 1 && chunkLength !== MAX_VISITATION_FILE_CHUNK_BYTES)) {
+    return response.status(400).json({ error: "The image upload chunk range is invalid." });
+  }
+  try {
+    const upload = await fetch(session.uploadUrl, {
+      method: "PUT",
+      headers: {
+        "Content-Length": String(body.length),
+        "Content-Range": `bytes ${start}-${end}/${total}`
+      },
+      body,
+      cache: "no-store",
+      redirect: "error"
+    });
+    const result = await upload.json().catch(() => ({}));
+    if (!upload.ok && upload.status !== 202) {
+      return response.status(502).json({ error: result.error?.message || "SharePoint could not accept the image upload chunk." });
+    }
+    response.json({
+      complete: upload.status !== 202 && typeof result.id === "string",
+      fileId: typeof result.id === "string" ? result.id : null
+    });
+  } catch (error) {
+    response.status(502).json({ error: error instanceof Error ? error.message : "Could not send image chunk to SharePoint." });
+  }
+}
+
 function isAdmin(row) {
   const groupPermissions = row?.permissions_json ? JSON.parse(row.permissions_json) : [];
   return row?.active && groupPermissions.includes("users:manage") && groupPermissions.includes("groups:manage");
@@ -1089,6 +1544,389 @@ app.get("/api/onedrive/callback", async (request, response) => {
     response.setHeader("Set-Cookie",[clearCookie]);
     response.status(502).send(`Could not connect OneDrive: ${error instanceof Error ? error.message : "unknown error"}`);
   }
+});
+
+app.get("/api/visitation/status", requireAuth, async (request, response) => {
+  const settings = await getVisitationSettings();
+  const connection = await getVisitationUserConnection(request.user.id);
+  response.json({
+    configured: Boolean(process.env.MICROSOFT_CLIENT_ID && process.env.MICROSOFT_CLIENT_SECRET),
+    connected: Boolean(connection),
+    accountEmail: connection?.account_email || null,
+    shareConfigured: Boolean(settings.share_url),
+    shareUrl: settings.share_url || null,
+    folderName: settings.folder_name || null
+  });
+});
+
+app.get("/api/visitation/connect", requireAuth, (request, response) => {
+  if (!request.user.permissions.includes("visitations:create")) {
+    return response.status(403).json({ error: "Your user group cannot link a corporate account for client visitation." });
+  }
+  if (!process.env.MICROSOFT_CLIENT_ID || !process.env.MICROSOFT_CLIENT_SECRET) {
+    return response.status(503).send("Set Microsoft client credentials in the server environment first.");
+  }
+  const state = crypto.randomBytes(24).toString("hex");
+  const url = new URL(`${MICROSOFT_AUTHORITY}/authorize`);
+  url.searchParams.set("client_id", process.env.MICROSOFT_CLIENT_ID);
+  url.searchParams.set("response_type", "code");
+  url.searchParams.set("redirect_uri", microsoftRedirectUri(request).replace("/api/onedrive/callback", "/api/visitation/microsoft/callback"));
+  url.searchParams.set("response_mode", "query");
+  url.searchParams.set("scope", MICROSOFT_SCOPES);
+  url.searchParams.set("prompt", "select_account");
+  url.searchParams.set("state", state);
+  response.setHeader("Set-Cookie", [
+    `visitation_oauth_state=${state}; Max-Age=600; Path=/; HttpOnly; SameSite=Lax${isProduction ? "; Secure" : ""}`
+  ]);
+  response.redirect(url.toString());
+});
+
+app.get("/api/visitation/microsoft/callback", requireAuth, async (request, response) => {
+  const state = typeof request.query.state === "string" ? request.query.state : "";
+  const savedState = request.cookies?.visitation_oauth_state || "";
+  const code = typeof request.query.code === "string" ? request.query.code : "";
+  const oauthError = typeof request.query.error_description === "string" ? request.query.error_description :
+    typeof request.query.error === "string" ? request.query.error : "";
+  const clearCookie = `visitation_oauth_state=; Max-Age=0; Path=/; HttpOnly; SameSite=Lax${isProduction ? "; Secure" : ""}`;
+  response.setHeader("Set-Cookie", [clearCookie]);
+  if (oauthError) return response.status(400).send(`Microsoft sign-in failed: ${oauthError}`);
+  if (!code || !state || !savedState || state !== savedState) {
+    return response.status(400).send("Invalid corporate sign-in state. Try linking again.");
+  }
+  try {
+    const body = new URLSearchParams({
+      client_id: process.env.MICROSOFT_CLIENT_ID || "",
+      client_secret: process.env.MICROSOFT_CLIENT_SECRET || "",
+      grant_type: "authorization_code", code,
+      redirect_uri: microsoftRedirectUri(request).replace("/api/onedrive/callback", "/api/visitation/microsoft/callback"),
+      scope: MICROSOFT_SCOPES
+    });
+    const tokenResponse = await fetch(`${MICROSOFT_AUTHORITY}/token`, {
+      method: "POST",
+      headers: { "Content-Type": "application/x-www-form-urlencoded" },
+      body, cache: "no-store"
+    });
+    const tokens = await tokenResponse.json();
+    if (!tokenResponse.ok) throw new Error(tokens.error_description || tokens.error || "Microsoft token exchange failed.");
+    const profileResponse = await fetch("https://graph.microsoft.com/v1.0/me?$select=mail,userPrincipalName", {
+      headers: { Authorization: `Bearer ${tokens.access_token}` }, cache: "no-store"
+    });
+    const profile = await profileResponse.json();
+    if (!profileResponse.ok) throw new Error(profile.error?.message || "Could not verify Microsoft account.");
+    const email = normalizeVisitationEmail(profile.mail || profile.userPrincipalName);
+    if (!email) throw new Error("Microsoft did not return an account email.");
+    if (!email.endsWith(ZURICH_MICROSOFT_DOMAIN)) {
+      return response.status(403).send("Only @zurichfinance.com.ph corporate accounts can be linked.");
+    }
+    await saveVisitationAccountTokens(tokens, email);
+    await saveVisitationUserConnection(request.user.id, email);
+    response.redirect("/?visitation=connected");
+  } catch (error) {
+    response.status(502).send(`Could not link corporate account: ${error instanceof Error ? error.message : "unknown error"}`);
+  }
+});
+
+app.delete("/api/visitation/connection", requireAuth, async (request, response) => {
+  await database.prepare(
+    "DELETE FROM client_visitation_user_connections WHERE user_id = ?"
+  ).run(request.user.id);
+  response.json({ connected: false });
+});
+
+app.post(
+  "/api/visitations/image-upload-sessions",
+  requireAuth,
+  async (request, response) => {
+    try {
+      const session = await createVisitationUploadSession(request);
+      response.status(201).json(session);
+    } catch (error) {
+      const statusCode = [400, 403, 404, 503].includes(error?.statusCode) ? error.statusCode : 502;
+      response.status(statusCode).json({ error: error instanceof Error ? error.message : "Could not start the SharePoint image upload." });
+    }
+  }
+);
+
+app.put(
+  "/api/visitations/image-upload-chunks",
+  requireAuth,
+  express.raw({ type: "application/octet-stream", limit: `${MAX_VISITATION_FILE_CHUNK_BYTES}b` }),
+  uploadVisitationImageChunk
+);
+
+app.delete("/api/visitations/image-upload-sessions", requireAuth, async (request, response) => {
+  try {
+    const session = readVisitationUploadToken(request.body?.uploadToken, request.user.id);
+    if (request.body?.fileId) {
+      const fileId = request.body.fileId;
+      if (typeof fileId !== "string" || fileId.length > 1024) {
+        return response.status(400).json({ error: "The uploaded image could not be identified." });
+      }
+      await deleteVisitationFile(fileId, session.driveId, session.accountEmail);
+    } else {
+      const cancelled = await fetch(session.uploadUrl, {
+        method: "DELETE", cache: "no-store", redirect: "error"
+      });
+      if (!cancelled.ok && cancelled.status !== 404 && cancelled.status !== 410) {
+        return response.status(502).json({ error: "Could not cancel the incomplete image upload." });
+      }
+    }
+    response.json({ cancelled: true });
+  } catch (error) {
+    const statusCode = [400, 403].includes(error?.statusCode) ? error.statusCode : 502;
+    response.status(statusCode).json({ error: error instanceof Error ? error.message : "Could not clean up the image upload." });
+  }
+});
+
+app.get("/api/visitations/branches", requireAuth, async (_request, response) => {
+  const branches = await database.prepare(`
+    SELECT id, name FROM client_visitation_branches
+    WHERE active = 1 ORDER BY sort_order, name COLLATE NOCASE
+  `).all();
+  response.json({ branches });
+});
+
+app.post("/api/visitations/branches", requirePermission("visitations:settings_manage"), async (request, response) => {
+  const name = typeof request.body?.name === "string" ? request.body.name.trim() : "";
+  if (!name || name.length > 80) return response.status(400).json({ error: "Branch name is required and must be 80 characters or fewer." });
+  const existing = await database.prepare(
+    "SELECT id FROM client_visitation_branches WHERE name = ? COLLATE NOCASE"
+  ).get(name);
+  if (existing) return response.status(409).json({ error: "That branch already exists." });
+  const result = await database.prepare(`
+    INSERT INTO client_visitation_branches (name, sort_order)
+    VALUES (?, (SELECT COALESCE(MAX(sort_order), -1) + 1 FROM client_visitation_branches))
+  `).run(name);
+  response.status(201).json({ id: Number(result.lastInsertRowid), name });
+});
+
+app.put("/api/visitations/branches/:id", requirePermission("visitations:settings_manage"), async (request, response) => {
+  const branchId = Number(request.params.id);
+  if (!Number.isSafeInteger(branchId) || branchId <= 0) return response.status(400).json({ error: "Select a valid branch." });
+  const name = typeof request.body?.name === "string" ? request.body.name.trim() : "";
+  if (!name || name.length > 80) return response.status(400).json({ error: "Branch name is required and must be 80 characters or fewer." });
+  const branch = await database.prepare("SELECT id, name FROM client_visitation_branches WHERE id = ?").get(branchId);
+  if (!branch) return response.status(404).json({ error: "Branch not found." });
+  const duplicate = await database.prepare(
+    "SELECT id FROM client_visitation_branches WHERE name = ? COLLATE NOCASE AND id != ?"
+  ).get(name, branchId);
+  if (duplicate) return response.status(409).json({ error: "That branch already exists." });
+  await database.prepare("UPDATE client_visitation_branches SET name = ? WHERE id = ?").run(name, branchId);
+  response.json({ updated: true });
+});
+
+app.delete("/api/visitations/branches/:id", requirePermission("visitations:settings_manage"), async (request, response) => {
+  const branchId = Number(request.params.id);
+  if (!Number.isSafeInteger(branchId) || branchId <= 0) return response.status(400).json({ error: "Select a valid branch." });
+  const branch = await database.prepare("SELECT id, name FROM client_visitation_branches WHERE id = ?").get(branchId);
+  if (!branch) return response.status(404).json({ error: "Branch not found." });
+  const inUse = await database.prepare(
+    "SELECT id FROM client_visitations WHERE branch = ? LIMIT 1"
+  ).get(branch.name);
+  if (inUse) {
+    await database.prepare("UPDATE client_visitation_branches SET active = 0 WHERE id = ?").run(branchId);
+    return response.json({ archived: true });
+  }
+  await database.prepare("DELETE FROM client_visitation_branches WHERE id = ?").run(branchId);
+  response.json({ deleted: true });
+});
+
+app.get("/api/admin/visitations/settings", requirePermission("visitations:settings_manage"), async (_request, response) => {
+  const settings = await getVisitationSettings();
+  response.json({
+    shareUrl: settings.share_url,
+    driveId: settings.drive_id,
+    folderId: settings.folder_id,
+    folderName: settings.folder_name
+  });
+});
+
+app.put("/api/admin/visitations/settings", requirePermission("visitations:settings_manage"), async (request, response) => {
+  const shareUrl = typeof request.body?.shareUrl === "string" ? request.body.shareUrl.trim() : "";
+  if (!shareUrl.startsWith("https://zurichfinancecorp.sharepoint.com/")) {
+    return response.status(400).json({ error: "Use a SharePoint link that starts with https://zurichfinancecorp.sharepoint.com/." });
+  }
+  await database.prepare(`
+    UPDATE client_visitation_settings
+    SET share_url = ?, drive_id = '', folder_id = '', folder_name = '', updated_at = CURRENT_TIMESTAMP
+    WHERE id = 1
+  `).run(shareUrl);
+  response.json({ updated: true });
+});
+
+app.get("/api/visitations", requireAuth, async (request, response) => {
+  const canReadAll = request.user.permissions.includes("visitations:read_all");
+  const canReadOwn = request.user.permissions.includes("visitations:read_own");
+  if (!canReadAll && !canReadOwn) {
+    return response.status(403).json({ error: "Your user group cannot view client visitation proofs." });
+  }
+  const rows = await database.prepare(`
+    SELECT id, visit_date, client_name, branch, contact_person, location, notes,
+      created_by, created_by_name, created_at, updated_at
+    FROM client_visitations
+    ${canReadAll ? "" : "WHERE created_by = ?"}
+    ORDER BY visit_date DESC, id DESC
+    LIMIT 200
+  `).all(...(canReadAll ? [] : [request.user.id]));
+  const visitations = [];
+  for (const row of rows) {
+    const attachments = await database.prepare(`
+      SELECT id, file_id, drive_id, web_url, name, mime_type, file_size, account_email
+      FROM client_visitation_attachments WHERE visitation_id = ? ORDER BY id
+    `).all(row.id);
+    visitations.push({
+      id: row.id,
+      date: row.visit_date,
+      clientName: row.client_name,
+      branch: row.branch,
+      contactPerson: row.contact_person,
+      location: row.location,
+      notes: row.notes,
+      creatorName: row.created_by_name,
+      createdAt: row.created_at,
+      attachments: attachments.map((attachment) => ({
+        id: attachment.id,
+        name: attachment.name,
+        mimeType: attachment.mime_type,
+        size: Number(attachment.file_size),
+        path: `/api/visitations/${row.id}/attachments/${attachment.id}`
+      })),
+      canDelete: request.user.permissions.includes(row.created_by === request.user.id ? "visitations:delete_own" : "visitations:delete_all")
+    });
+  }
+  response.json({ visitations });
+});
+
+app.post("/api/visitations", requirePermission("visitations:create"), async (request, response) => {
+  const visitDate = request.body?.date;
+  const clientName = typeof request.body?.clientName === "string" ? request.body.clientName.trim() : "";
+  const branchName = typeof request.body?.branch === "string" ? request.body.branch.trim() : "";
+  const contactPerson = typeof request.body?.contactPerson === "string" ? request.body.contactPerson.trim() : "";
+  const location = typeof request.body?.location === "string" ? request.body.location.trim() : "";
+  const notes = typeof request.body?.notes === "string" ? request.body.notes.trim() : "";
+  const uploadInputs = Array.isArray(request.body?.attachments) ? request.body.attachments.slice(0, MAX_VISITATION_FILES) : [];
+  if (!validDate(visitDate)) return response.status(400).json({ error: "Enter a valid visit date." });
+  if (!clientName || clientName.length > 160) return response.status(400).json({ error: "Client name is required and must be 160 characters or fewer." });
+  if (branchName.length > 80) return response.status(400).json({ error: "Branch name must be 80 characters or fewer." });
+  if (contactPerson.length > 160 || location.length > 200 || notes.length > 2000) {
+    return response.status(400).json({ error: "One or more visit details are too long." });
+  }
+  if (!uploadInputs.length) return response.status(400).json({ error: "Upload at least one proof image." });
+  const branch = await database.prepare(
+    "SELECT name FROM client_visitation_branches WHERE name = ? COLLATE NOCASE AND active = 1"
+  ).get(branchName);
+  if (branchName && !branch) return response.status(400).json({ error: "Choose a valid branch." });
+  const attachments = [];
+  try {
+    for (const input of uploadInputs) {
+      attachments.push(await completeVisitationUpload(
+        input?.uploadToken, input?.fileId, request.user.id
+      ));
+    }
+    const visitationResult = await database.prepare(`
+      INSERT INTO client_visitations (
+        visit_date, client_name, branch, contact_person, location, notes,
+        created_by, created_by_name
+      )
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+    `).run(
+      visitDate, clientName, branchName || "General", contactPerson, location, notes,
+      request.user.id, request.user.displayName
+    );
+    const visitationId = Number(visitationResult.lastInsertRowid);
+    for (const attachment of attachments) {
+      await database.prepare(`
+        INSERT INTO client_visitation_attachments (
+          visitation_id, file_id, drive_id, web_url, name, mime_type, file_size, account_email
+        )
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+      `).run(
+        visitationId, attachment.fileId, attachment.driveId, attachment.webUrl,
+        attachment.name, attachment.type, attachment.size, attachment.accountEmail
+      );
+    }
+    response.status(201).json({ id: visitationId, attachments: attachments.length });
+  } catch (error) {
+    for (const attachment of attachments) {
+      try {
+        await deleteVisitationFile(attachment.fileId, attachment.driveId, attachment.accountEmail);
+      } catch (cleanupError) {
+        console.error("Could not clean up SharePoint image after visitation save failure:", cleanupError);
+      }
+    }
+    const statusCode = error?.statusCode === 400 || error?.statusCode === 403 || error?.statusCode === 503 ? error.statusCode : 502;
+    return response.status(statusCode).json({
+      error: error instanceof Error ? error.message : "Could not save the client visitation proof."
+    });
+  }
+});
+
+app.get("/api/visitations/:id/attachments/:attachmentId", requireAuth, async (request, response) => {
+  const visitationId = Number(request.params.id);
+  const attachmentId = Number(request.params.attachmentId);
+  if (!Number.isSafeInteger(visitationId) || !Number.isSafeInteger(attachmentId)) {
+    return response.status(400).json({ error: "Select a valid visitation image." });
+  }
+  const row = await database.prepare(`
+    SELECT v.id, v.created_by, a.file_id, a.drive_id, a.name, a.mime_type, a.account_email
+    FROM client_visitations v
+    JOIN client_visitation_attachments a ON a.visitation_id = v.id AND a.id = ?
+    WHERE v.id = ?
+  `).get(attachmentId, visitationId);
+  if (!row) return response.status(404).json({ error: "Visitation image not found." });
+  const canRead = request.user.permissions.includes("visitations:read_all") ||
+    (request.user.permissions.includes("visitations:read_own") && row.created_by === request.user.id);
+  if (!canRead) return response.status(403).json({ error: "Your user group cannot view this visitation image." });
+  try {
+    const file = await visitationGraphRequest(
+      `/drives/${encodeURIComponent(row.drive_id)}/items/${encodeURIComponent(row.file_id)}/content`,
+      {}, null, row.account_email
+    );
+    if (!file.ok) {
+      const result = await file.json().catch(() => ({}));
+      return response.status(502).json({
+        error: result.error?.message || `Could not load image from SharePoint (HTTP ${file.status}).`
+      });
+    }
+    const name = (row.name || "visitation-image").replace(/[<>:"/\\|?*\u0000-\u001f]/g, "_");
+    response.setHeader("Content-Type", row.mime_type || file.headers.get("content-type") || "application/octet-stream");
+    response.setHeader("Content-Disposition", `inline; filename*=UTF-8''${encodeURIComponent(name)}`);
+    response.setHeader("Cache-Control", "private, no-store");
+    response.setHeader("X-Content-Type-Options", "nosniff");
+    response.send(Buffer.from(await file.arrayBuffer()));
+  } catch (error) {
+    response.status(502).json({ error: error instanceof Error ? error.message : "Could not load visitation image." });
+  }
+});
+
+app.delete("/api/visitations/:id", requireAuth, async (request, response) => {
+  const visitationId = Number(request.params.id);
+  if (!Number.isSafeInteger(visitationId) || visitationId <= 0) {
+    return response.status(400).json({ error: "Select a valid visitation record." });
+  }
+  const visitation = await database.prepare(
+    "SELECT id, created_by FROM client_visitations WHERE id = ?"
+  ).get(visitationId);
+  if (!visitation) return response.status(404).json({ error: "Visitation record not found." });
+  const permission = visitation.created_by === request.user.id ? "visitations:delete_own" : "visitations:delete_all";
+  if (!request.user.permissions.includes(permission)) {
+    return response.status(403).json({ error: "Your user group cannot delete this visitation record." });
+  }
+  const attachments = await database.prepare(`
+    SELECT id, file_id, drive_id, account_email
+    FROM client_visitation_attachments WHERE visitation_id = ?
+  `).all(visitationId);
+  for (const attachment of attachments) {
+    try {
+      await deleteVisitationFile(attachment.file_id, attachment.drive_id, attachment.account_email);
+    } catch (error) {
+      return response.status(502).json({
+        error: error instanceof Error ? error.message : "Could not delete the SharePoint images."
+      });
+    }
+  }
+  await database.prepare("DELETE FROM client_visitations WHERE id = ?").run(visitationId);
+  response.json({ deleted: true });
 });
 
 app.post("/api/receipts/image-upload-sessions", requireAuth, async (request, response) => {

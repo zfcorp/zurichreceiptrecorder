@@ -24,11 +24,54 @@
     </header>
 
     <main class="page-shell">
-      <section class="welcome">
+      <div class="workspace-frame">
+        <aside class="workspace-sidebar" aria-label="Workspace navigation">
+          <div class="sidebar-brand">
+            <img class="sidebar-brand-logo" src="/icon.svg" alt="">
+            <div>
+              <strong>ZFC Workspace</strong>
+              <span>Finance operations</span>
+            </div>
+          </div>
+          <div class="sidebar-divider"></div>
+          <p class="sidebar-label">MODULES</p>
+          <nav class="sidebar-nav">
+            <button class="module-tab sidebar-nav-item is-active" data-module="receipts" type="button">
+              <span class="sidebar-nav-icon" aria-hidden="true">
+                <svg viewBox="0 0 24 24"><path d="M6 3h12v18l-3-2-3 2-3-2-3 2Z" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/><path d="M9 8h6M9 12h6" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg>
+              </span>
+              <span>Receipts</span>
+              <span class="sidebar-nav-arrow" aria-hidden="true">›</span>
+            </button>
+            <button class="module-tab sidebar-nav-item" data-module="visitation" type="button">
+              <span class="sidebar-nav-icon" aria-hidden="true">
+                <svg viewBox="0 0 24 24"><path d="M8 21h8M12 17v4M6 3h12v7a6 6 0 0 1-12 0Z" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>
+              </span>
+              <span>Client visitation</span>
+              <span class="sidebar-nav-arrow" aria-hidden="true">›</span>
+            </button>
+          </nav>
+          <div class="sidebar-spacer"></div>
+          <div class="sidebar-footer">
+            <button class="sidebar-admin-link" id="sidebar-admin-link" type="button" hidden>
+              <span class="sidebar-nav-icon" aria-hidden="true">
+                <svg viewBox="0 0 24 24"><path d="M12 3 5 6v5c0 4.5 3 8.1 7 10 4-1.9 7-5.5 7-10V6l-7-3Z" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round"/><path d="M9 12h6M12 9v6" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/></svg>
+              </span>
+              <span>Administration</span>
+              <span class="sidebar-nav-arrow" aria-hidden="true">›</span>
+            </button>
+            <div class="sidebar-user">
+              <span class="sidebar-user-dot"></span>
+              <span id="sidebar-user-name">Sign in to begin</span>
+            </div>
+          </div>
+        </aside>
+        <div class="workspace-main">
+      <section class="welcome" id="workspace-welcome">
         <div>
-          <p class="eyebrow">RECEIPT MANAGEMENT</p>
+          <p class="eyebrow">ZFC WORKSPACE</p>
           <h1>Good records start here.</h1>
-          <p class="welcome-copy">Capture each receipt now. Keep every entry ready for accounting.</p>
+          <p class="welcome-copy">Record receipts and client visit proofs in one organized workspace.</p>
         </div>
         <div class="welcome-art" aria-hidden="true">
           <span class="art-circle"></span>
@@ -36,6 +79,7 @@
         </div>
       </section>
 
+      <section id="receipt-module" aria-label="Receipts module">
       <section class="dashboard" aria-label="Receipt entry and recent receipts">
         <section class="card entry-card">
           <div class="card-heading">
@@ -130,6 +174,74 @@
           <p class="list-note">Showing receipts you have permission to view.</p>
         </section>
       </section>
+      </section>
+
+      <section id="visitation-module" class="visitation-module" hidden aria-label="Proof of Client Visitation module">
+        <section class="card visitation-card">
+          <div class="card-heading">
+            <div>
+              <p class="eyebrow">PROOF OF CLIENT VISITATION</p>
+              <h2>Record a client visit</h2>
+            </div>
+            <span class="heading-icon" aria-hidden="true">
+              <svg viewBox="0 0 24 24"><path d="M8 21h8M12 17v4M6 3h12v7a6 6 0 0 1-12 0Z" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>
+            </span>
+          </div>
+          <section class="visitation-connection">
+            <p class="eyebrow">CORPORATE ACCOUNT</p>
+            <p id="visitation-connection-status" class="visitation-connection-status">Checking connection…</p>
+            <button class="primary-button compact-button" id="visitation-connect-button" type="button">Link corporate account</button>
+          </section>
+          <form id="visitation-form">
+            <label for="visitation-date">Visit date <span class="required">*</span></label>
+            <input id="visitation-date" name="date" type="date" required>
+
+            <label for="visitation-branch">Branch</label>
+            <select id="visitation-branch" name="branch"></select>
+
+            <label for="visitation-client">Client name <span class="required">*</span></label>
+            <input id="visitation-client" name="clientName" type="text" maxlength="160" required>
+
+            <label for="visitation-contact">Contact person</label>
+            <input id="visitation-contact" name="contactPerson" type="text" maxlength="160">
+
+            <label for="visitation-location">Office / location</label>
+            <input id="visitation-location" name="location" type="text" maxlength="200">
+
+            <label for="visitation-notes">Visit notes</label>
+            <textarea id="visitation-notes" name="notes" rows="3" maxlength="2000"></textarea>
+
+            <label for="visitation-images">Proof images <span class="required">*</span></label>
+            <input id="visitation-images" name="visitationImages" type="file" accept=".jpg,.jpeg,.png,.webp,.gif,.heic" multiple required>
+            <p class="visitation-help">Upload 1–10 images. JPG, PNG, WebP, GIF, or HEIC; each image can be up to 15 MB. Images are saved in the branch and your own folder in SharePoint.</p>
+            <p class="visitation-upload-summary" id="visitation-upload-summary" role="status" aria-live="polite"></p>
+            <button class="primary-button" id="visitation-save-button" type="submit">
+              <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12.5 9.5 17 19 7.5" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>
+              Save visit proof
+            </button>
+            <p class="form-message" id="visitation-form-message" role="status" aria-live="polite"></p>
+          </form>
+        </section>
+
+        <section class="card visitation-list-card">
+          <div class="recent-heading">
+            <div>
+              <p class="eyebrow">VISIT REGISTER</p>
+              <h2>Recent client visitations</h2>
+            </div>
+            <button class="refresh-button" id="visitation-refresh-button" type="button" aria-label="Refresh visitations" title="Refresh">
+              <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 7v5h-5M4.5 16a7.5 7.5 0 0 0 13 1L20 12M4 12V7h5m10.5 1a7.5 7.5 0 0 0-13-1L4 12" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/></svg>
+            </button>
+          </div>
+          <div class="summary-strip visitation-summary">
+            <div><span class="summary-label">Visits recorded</span><strong id="visitation-count">—</strong></div>
+            <div><span class="summary-label">Proof images</span><strong id="visitation-image-count">—</strong></div>
+          </div>
+          <div class="visitation-list" id="visitation-list" aria-live="polite">
+            <div class="loading-state">Loading visit proofs…</div>
+          </div>
+        </section>
+      </section>
       <section class="card admin-panel" id="admin-panel" hidden>
         <div class="admin-heading">
           <div>
@@ -147,6 +259,7 @@
             <button class="admin-sidebar-link" data-admin-open="fields" type="button">Custom fields</button>
             <button class="admin-sidebar-link" data-admin-open="particulars" type="button">Particulars</button>
             <button class="admin-sidebar-link" data-admin-open="onedrive" type="button">OneDrive</button>
+            <button class="admin-sidebar-link" data-admin-open="visitation" type="button">Client visitation</button>
           </nav>
           <div class="admin-workspace">
           <section class="admin-module-home" id="admin-module-home" aria-label="Administration modules">
@@ -180,6 +293,12 @@
               <span class="admin-module-description">Add or hide choices shown in receipt entry and report filters.</span>
               <span class="admin-module-link">Open particulars <span aria-hidden="true">→</span></span>
             </button>
+            <button class="admin-module-card" data-admin-open="visitation" type="button">
+              <span class="admin-module-icon" aria-hidden="true">06</span>
+              <span class="admin-module-title">Client visitation</span>
+              <span class="admin-module-description">Configure the SharePoint folder and branches used for visitation proofs.</span>
+              <span class="admin-module-link">Open client visitation <span aria-hidden="true">→</span></span>
+            </button>
           </section>
           <section class="admin-pane" id="admin-onedrive-pane" data-admin-module="onedrive" hidden>
             <div class="admin-module-header">
@@ -198,6 +317,41 @@
               <button class="primary-button compact-button" id="onedrive-connect-button" type="button">Connect OneDrive</button>
             </div>
           </section>
+
+          <section class="admin-pane" id="admin-visitation-pane" data-admin-module="visitation" hidden>
+            <div class="admin-module-header">
+              <button class="admin-back-button" data-admin-home type="button"><span aria-hidden="true">←</span> All admin modules</button>
+              <div class="admin-section-heading">
+                <div>
+                  <h3>Proof of Client Visitation</h3>
+                  <p>Paste the SharePoint folder link. Staff choose a branch, and their proof images are stored in that branch under their own folder.</p>
+                </div>
+              </div>
+            </div>
+            <form class="admin-form" id="visitation-settings-form">
+              <label for="visitation-share-url">SharePoint folder link</label>
+              <input id="visitation-share-url" type="url" placeholder="https://zurichfinancecorp.sharepoint.com/:f:/s/..." required>
+              <p id="visitation-folder-status" class="admin-message" role="status" aria-live="polite"></p>
+              <div class="form-actions">
+                <button class="primary-button compact-button" type="submit" id="visitation-settings-submit">Save SharePoint link</button>
+              </div>
+            </form>
+            <form class="admin-form" id="visitation-branch-form">
+              <label for="visitation-branch-name">New branch</label>
+              <div class="particulars-form-row">
+                <input id="visitation-branch-name" type="text" maxlength="80" required>
+                <button class="primary-button compact-button" type="submit">Add branch</button>
+              </div>
+              <p class="admin-message" id="visitation-branch-message" role="status" aria-live="polite"></p>
+            </form>
+            <div class="table-scroll">
+              <table>
+                <thead><tr><th>Branch</th><th>Status</th><th>Actions</th></tr></thead>
+                <tbody id="visitation-branches-table-body"></tbody>
+              </table>
+            </div>
+          </section>
+
           <section class="admin-pane" id="admin-users-pane" data-admin-module="users" hidden>
             <div class="admin-module-header">
               <button class="admin-back-button" data-admin-home type="button"><span aria-hidden="true">←</span> All admin modules</button>
@@ -304,6 +458,8 @@
           </div>
         </div>
       </section>
+        </div>
+      </div>
       <footer class="page-footer">
         <span>Zurich Finance Corporation</span>
         <span class="footer-dot"></span>

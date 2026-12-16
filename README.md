@@ -42,6 +42,16 @@ Run the API and Excel-export regression tests with `npm test`.
 
 On a phone, open the deployed HTTPS address in the browser and use its **Add to Home Screen** / **Install app** action. The app shell can load offline, but saving receipts and exporting require a connection to the server.
 
+## Proof of Client Visitation module
+
+The second standalone module records client visitation proofs and uploads each proof image to the configured SharePoint folder. Staff choose a branch, and the server creates that branch folder plus a folder named after the staff member before saving images.
+
+1. Add these delegated Microsoft Graph permissions to the app registration: **User.Read**, **Files.ReadWrite**, and **offline_access**. Do not request **Files.ReadWrite.All** for this module; that tenant-wide permission triggers an administrator-consent screen for normal staff accounts.
+2. Add the redirect URI `http://localhost:3000/api/visitation/microsoft/callback` for local testing. Add your production origin as `https://YOUR_APP_HOST/api/visitation/microsoft/callback`.
+3. Set `MICROSOFT_CLIENT_ID` and `MICROSOFT_CLIENT_SECRET` on the server.
+4. In the admin **Client visitation** module, paste the SharePoint folder link. For example, use the link to the `ProofofClientVisitation9` folder.
+5. Staff with **Create client visitation proofs** permission open the module, link their `@zurichfinance.com.ph` corporate Microsoft account, choose a branch, and upload 1–10 images. Visit records and image metadata are saved in the app database; image contents remain in SharePoint.
+
 ## Default user groups
 
 - **System Admin:** manage users and groups, configure fields and particulars choices, and access all receipt actions.

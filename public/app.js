@@ -16,6 +16,15 @@ const adminPanel = document.querySelector("#admin-panel");
 const receiptImageInput = document.querySelector("#receipt-image");
 const oneDriveStatus = document.querySelector("#onedrive-status");
 const oneDriveConnectButton = document.querySelector("#onedrive-connect-button");
+const visitationForm = document.querySelector("#visitation-form");
+const visitationImageInput = document.querySelector("#visitation-images");
+const visitationConnectionStatus = document.querySelector("#visitation-connection-status");
+const visitationConnectionButton = document.querySelector("#visitation-connect-button");
+const visitationList = document.querySelector("#visitation-list");
+const visitationCountOutput = document.querySelector("#visitation-count");
+const visitationImageCountOutput = document.querySelector("#visitation-image-count");
+const visitationFormMessage = document.querySelector("#visitation-form-message");
+const visitationUploadSummary = document.querySelector("#visitation-upload-summary");
 
 const pesoFormatter = new Intl.NumberFormat("en-PH", { style: "currency", currency: "PHP" });
 const dateFormatter = new Intl.DateTimeFormat("en-PH", {
@@ -34,7 +43,11 @@ const appState = {
   editingFieldId: null,
   receipts: [],
   adminModule: null,
-  editingReceiptHasImage: false
+  editingReceiptHasImage: false,
+  module: "receipts",
+  workspaceView: "module",
+  visitations: [],
+  visitationBranches: []
 };
 
 function localDateString(date = new Date()) {
@@ -69,7 +82,10 @@ function userHas(permission) {
 
 function setAuthenticated(user) {
   appState.user = user;
-  if (!user) appState.adminModule = null;
+  if (!user) {
+    appState.adminModule = null;
+    appState.workspaceView = "module";
+  }
   body.classList.toggle("authenticated", Boolean(user));
   document.querySelector("#session-button-label").textContent = user
     ? `${user.displayName} · Sign out`
@@ -78,17 +94,51 @@ function setAuthenticated(user) {
     ? `${user.displayName} · ${user.groupName} (click to sign out)`
     : "Sign in to Zurich Finance Corporation";
   document.querySelector(".dashboard").hidden = !user;
-  const hasAdministration = user && ["users:manage", "groups:manage", "fields:manage", "particulars:manage"].some(userHas);
-  adminPanel.hidden = !hasAdministration;
+  const hasAdministration = user && [
+    "users:manage", "groups:manage", "fields:manage", "particulars:manage", "visitations:settings_manage"
+  ].some(userHas);
+  const sidebarAdminLink = document.querySelector("#sidebar-admin-link");
+  const sidebarUserName = document.querySelector("#sidebar-user-name");
+  if (sidebarAdminLink) sidebarAdminLink.hidden = !hasAdministration;
+  if (sidebarUserName) sidebarUserName.textContent = user ? user.displayName : "Sign in to begin";
   document.querySelector(".entry-card").hidden = !userHas("receipts:create");
   exportPanel.hidden = !userHas("receipts:export");
   showAdminPanes();
+  const hasVisitationAccess = user && [
+    "visitations:create", "visitations:read_own", "visitations:read_all"
+  ].some(userHas);
+  document.querySelector(".module-tab[data-module='visitation']").hidden = !hasVisitationAccess;
+  if (!hasVisitationAccess && appState.module === "visitation") appState.module = "receipts";
+  showWorkspaceView();
   if (userHas("users:manage")) loadOneDriveStatus();
+  if (hasVisitationAccess) loadVisitationStatus();
   if (!user) {
     receiptList.replaceChildren();
     countOutput.textContent = "—";
     totalOutput.textContent = "—";
   }
+}
+
+function showWorkspaceView() {
+  const hasAdministration = userHas("users:manage") ||
+    userHas("groups:manage") ||
+    userHas("fields:manage") ||
+    userHas("particulars:manage") ||
+    userHas("visitations:settings_manage");
+  const isAdminView = Boolean(appState.user && hasAdministration && appState.workspaceView === "admin");
+  document.querySelector("#workspace-welcome").hidden = isAdminView;
+  document.querySelector("#receipt-module").hidden = isAdminView || appState.module !== "receipts";
+  document.querySelector("#visitation-module").hidden = isAdminView || appState.module !== "visitation";
+  adminPanel.hidden = !isAdminView;
+  document.querySelector("#sidebar-admin-link").classList.toggle("is-active", isAdminView);
+  for (const tab of document.querySelectorAll(".module-tab")) {
+    tab.classList.toggle("is-active", !isAdminView && tab.dataset.module === appState.module);
+  }
+}
+
+function showModule() {
+  appState.workspaceView = "module";
+  showWorkspaceView();
 }
 
 async function loadOneDriveStatus() {
@@ -111,6 +161,44 @@ async function loadOneDriveStatus() {
   }
 }
 oneDriveConnectButton.addEventListener("click", () => { window.location.href = "/api/onedrive/connect"; });
+
+async function loadVisitationStatus() {
+  try {
+    const status = await api("/api/visitation/status");
+    if (!status.configured) {
+      visitationConnectionStatus.textContent = "Setup required: Microsoft credentials are not configured on the server.";
+      visitationConnectionButton.disabled = true;
+      return;
+    }
+    visitationConnectionStatus.textContent = status.connected
+      ? `Linked to ${status.accountEmail || "your corporate Microsoft account"}.`
+      : "Not linked. Use your @zurichfinance.com.ph corporate account to upload proof images.";
+    visitationConnectionButton.textContent = status.connected ? "Switch corporate account" : "Link corporate account";
+    visitationConnectionButton.disabled = false;
+  } catch (error) {
+    visitationConnectionStatus.textContent = `Could not check corporate account: ${error.message}`;
+    visitationConnectionButton.disabled = true;
+  }
+}
+visitationConnectionButton.addEventListener("click", () => {
+  window.location.href = "/api/visitation/connect";
+});
+
+document.querySelectorAll(".module-tab").forEach((tab) => {
+  tab.addEventListener("click", async () => {
+    appState.module = tab.dataset.module;
+    showModule();
+    if (appState.module === "visitation") await loadVisitationData();
+  });
+});
+
+document.querySelector("#sidebar-admin-link").addEventListener("click", () => {
+  if (document.querySelector("#sidebar-admin-link").hidden) return;
+  appState.adminModule = null;
+  appState.workspaceView = "admin";
+  showAdminPanes();
+  showWorkspaceView();
+});
 
 function makeElement(tag, className, text) {
   const element = document.createElement(tag);
@@ -491,6 +579,225 @@ document.querySelector("#receipt-cancel-edit").addEventListener("click", () => {
   showMessage(formMessage, "");
 });
 
+async function loadVisitationBranches() {
+  const { branches } = await api("/api/visitations/branches");
+  appState.visitationBranches = branches;
+  renderVisitationBranchOptions();
+}
+
+function renderVisitationBranchOptions(selected = "") {
+  const branchSelect = document.querySelector("#visitation-branch");
+  fillSelect(
+    branchSelect,
+    appState.visitationBranches.map((branch) => ({ label: branch.name, value: branch.name })),
+    "General"
+  );
+  if (selected) branchSelect.value = selected;
+}
+
+async function loadVisitations() {
+  try {
+    visitationList.replaceChildren(makeElement("div", "loading-state", "Loading visit proofs…"));
+    const { visitations } = await api("/api/visitations");
+    renderVisitations(visitations);
+  } catch (error) {
+    visitationList.replaceChildren(makeElement("div", "empty-state", error.message));
+    visitationCountOutput.textContent = "—";
+    visitationImageCountOutput.textContent = "—";
+  }
+}
+
+function renderVisitations(visitations) {
+  appState.visitations = visitations;
+  const imageCount = visitations.reduce((sum, visit) => sum + visit.attachments.length, 0);
+  visitationCountOutput.textContent = visitations.length.toLocaleString("en-PH");
+  visitationImageCountOutput.textContent = imageCount.toLocaleString("en-PH");
+  if (!visitations.length) {
+    visitationList.replaceChildren(makeElement("div", "empty-state", "No client visit proofs have been recorded yet."));
+    return;
+  }
+  const fragment = document.createDocumentFragment();
+  for (const visit of visitations) {
+    const item = makeElement("article", "visitation-item");
+    const main = makeElement("div", "visitation-main");
+    const heading = makeElement("div", "visitation-heading");
+    heading.append(
+      makeElement("span", "", visit.clientName),
+      makeElement("span", "receipt-date", dateFormatter.format(new Date(`${visit.date}T00:00:00Z`)))
+    );
+    const branch = makeElement("div", "receipt-particulars", visit.branch || "General");
+    const details = makeElement("div", "receipt-owner", [
+      visit.contactPerson ? `Contact: ${visit.contactPerson}` : null,
+      visit.location ? `Location: ${visit.location}` : null
+    ].filter(Boolean).join(" · ") || "No additional contact details");
+    main.append(heading, branch, details);
+    if (visit.notes) main.append(makeElement("div", "visitation-notes", visit.notes));
+    const side = makeElement("div", "receipt-side");
+    side.append(makeElement("div", "visitation-image-count", `${visit.attachments.length} image${visit.attachments.length === 1 ? "" : "s"}`));
+    const actions = makeElement("div", "receipt-actions");
+    if (visit.canDelete) {
+      const deleteButton = makeElement("button", "table-action danger", "Delete");
+      deleteButton.type = "button";
+      deleteButton.addEventListener("click", () => deleteVisitation(visit));
+      actions.append(deleteButton);
+    }
+    side.append(actions);
+    item.append(main, side);
+    const imageGrid = makeElement("div", "visitation-image-grid");
+    for (const attachment of visit.attachments) {
+      if (attachment.mimeType?.startsWith("image/")) {
+        const link = makeElement("a", "visitation-image-link");
+        link.href = attachment.path;
+        link.target = "_blank";
+        link.rel = "noopener noreferrer";
+        const image = makeElement("img", "visitation-image-thumbnail");
+        image.src = attachment.path;
+        image.alt = `Client visitation proof ${attachment.name}`;
+        image.loading = "lazy";
+        link.append(image);
+        imageGrid.append(link);
+      } else {
+        const fileLink = makeElement("a", "receipt-file-link", `Open proof: ${attachment.name}`);
+        fileLink.href = attachment.path;
+        fileLink.target = "_blank";
+        fileLink.rel = "noopener noreferrer";
+        imageGrid.append(fileLink);
+      }
+    }
+    item.append(imageGrid);
+    fragment.append(item);
+  }
+  visitationList.replaceChildren(fragment);
+}
+
+async function deleteVisitation(visit) {
+  if (!window.confirm(`Delete this client visitation proof for ${visit.clientName}? Its SharePoint images will also be deleted.`)) return;
+  try {
+    await api(`/api/visitations/${visit.id}`, { method: "DELETE" });
+    await loadVisitations();
+  } catch (error) {
+    window.alert(error.message);
+  }
+}
+
+async function uploadVisitationImageFile(file, branch, onProgress) {
+  const supportedExtensions = [".jpg", ".jpeg", ".png", ".webp", ".gif", ".heic"];
+  const extension = `.${file.name.split(".").at(-1)}`.toLowerCase();
+  if (file.size > 15 * 1024 * 1024) throw new Error("Client visitation images must be 15 MB or smaller.");
+  if (!supportedExtensions.includes(extension)) {
+    throw new Error("Choose JPG, JPEG, PNG, WebP, GIF, or HEIC images.");
+  }
+  const session = await api("/api/visitations/image-upload-sessions", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      name: file.name,
+      type: file.type,
+      size: file.size,
+      branch
+    })
+  });
+  let fileId = null;
+  try {
+    for (let start = 0; start < file.size; start += session.chunkSize) {
+      const end = Math.min(start + session.chunkSize, file.size);
+      const result = await api("/api/visitations/image-upload-chunks", {
+        method: "PUT",
+        headers: {
+          "Content-Type": "application/octet-stream",
+          "X-Visitation-Upload-Token": session.uploadToken,
+          "Content-Range": `bytes ${start}-${end - 1}/${file.size}`
+        },
+        body: file.slice(start, end)
+      });
+      const isLastChunk = end === file.size;
+      if (isLastChunk && (!result.complete || !result.fileId)) {
+        throw new Error("SharePoint did not finish saving the image. Please try again.");
+      }
+      if (!isLastChunk && result.complete) {
+        throw new Error("SharePoint finished the image upload unexpectedly. Please try again.");
+      }
+      if (isLastChunk) fileId = result.fileId;
+      onProgress(Math.round(end / file.size * 100));
+    }
+    return { uploadToken: session.uploadToken, fileId };
+  } catch (error) {
+    try {
+      await api("/api/visitations/image-upload-sessions", {
+        method: "DELETE",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ uploadToken: session.uploadToken, fileId })
+      });
+    } catch (cleanupError) {
+      throw new Error(`${error.message} The incomplete image upload could not be cleaned up: ${cleanupError.message}`);
+    }
+    throw error;
+  }
+}
+
+visitationForm.addEventListener("submit", async (event) => {
+  event.preventDefault();
+  const button = document.querySelector("#visitation-save-button");
+  const files = Array.from(visitationImageInput.files || []);
+  const branch = document.querySelector("#visitation-branch").value || "General";
+  const pendingUploads = [];
+  button.disabled = true;
+  showMessage(visitationFormMessage, "");
+  try {
+    if (!files.length || files.length > 10) throw new Error("Choose between 1 and 10 proof images.");
+    for (let index = 0; index < files.length; index += 1) {
+      const file = files[index];
+      showMessage(visitationUploadSummary, `Uploading image ${index + 1} of ${files.length}…`);
+      pendingUploads.push(await uploadVisitationImageFile(file, branch, (percent) => {
+        showMessage(visitationUploadSummary, `Uploading image ${index + 1} of ${files.length} (${percent}%)…`);
+      }));
+    }
+    const result = await api("/api/visitations", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        date: visitationForm.elements.date.value,
+        branch,
+        clientName: visitationForm.elements.clientName.value,
+        contactPerson: visitationForm.elements.contactPerson.value,
+        location: visitationForm.elements.location.value,
+        notes: visitationForm.elements.notes.value,
+        attachments: pendingUploads
+      })
+    });
+    pendingUploads.length = 0;
+    visitationForm.reset();
+    document.querySelector("#visitation-date").value = localDateString();
+    renderVisitationBranchOptions();
+    showMessage(visitationUploadSummary, "");
+    showMessage(visitationFormMessage, `Client visitation proof saved with ${result.attachments} image(s).`);
+    await loadVisitations();
+  } catch (error) {
+    for (const pending of pendingUploads) {
+      try {
+        await api("/api/visitations/image-upload-sessions", {
+          method: "DELETE",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(pending)
+        });
+      } catch (cleanupError) {
+        console.error("Could not clean up incomplete visitation image upload:", cleanupError);
+      }
+    }
+    showMessage(visitationFormMessage, error.message, true);
+    if (error.message === "Sign in to continue.") setAuthenticated(null);
+  } finally {
+    button.disabled = false;
+    showMessage(visitationUploadSummary, "");
+  }
+});
+
+async function loadVisitationData() {
+  await Promise.all([loadVisitationStatus(), loadVisitationBranches(), loadVisitations()]);
+}
+
+document.querySelector("#visitation-refresh-button").addEventListener("click", () => loadVisitationData());
+
 loginForm.addEventListener("submit", async (event) => {
   event.preventDefault();
   const button = document.querySelector("#login-button");
@@ -637,6 +944,7 @@ async function openWorkspace(user) {
   setAuthenticated(user);
   dateInput.value = localDateString();
   await loadWorkspaceData();
+  if (appState.module === "visitation") await loadVisitationData();
 }
 
 async function restoreSession() {
@@ -704,6 +1012,7 @@ function showAdminPanes() {
   if (userHas("fields:manage")) visibleModules.push("fields");
   if (userHas("particulars:manage")) visibleModules.push("particulars");
   if (userHas("users:manage")) visibleModules.push("onedrive");
+  if (userHas("visitations:settings_manage")) visibleModules.push("visitation");
   if (appState.adminModule && !visibleModules.includes(appState.adminModule)) appState.adminModule = null;
   document.querySelector("#admin-module-home").hidden = Boolean(appState.adminModule);
   for (const button of document.querySelectorAll("[data-admin-open]")) {
@@ -725,7 +1034,94 @@ document.querySelectorAll("[data-admin-open]").forEach((button) => {
   button.addEventListener("click", () => {
     appState.adminModule = button.dataset.adminOpen;
     showAdminPanes();
+    if (button.dataset.adminOpen === "visitation") loadAdminVisitationSettings();
   });
+});
+
+async function loadAdminVisitationSettings() {
+  try {
+    const [settings, branchResponse] = await Promise.all([
+      api("/api/admin/visitations/settings"),
+      api("/api/visitations/branches")
+    ]);
+    document.querySelector("#visitation-share-url").value = settings.shareUrl || "";
+    document.querySelector("#visitation-folder-status").textContent = settings.folderName
+      ? `Resolved SharePoint folder: ${settings.folderName}`
+      : settings.shareUrl ? "Link saved. A connected staff account will resolve the folder on first upload." : "";
+    renderAdminVisitationBranches(branchResponse.branches);
+  } catch (error) {
+    showMessage(document.querySelector("#visitation-folder-status"), error.message, true);
+  }
+}
+
+function renderAdminVisitationBranches(branches) {
+  appState.visitationBranches = branches;
+  const bodyElement = document.querySelector("#visitation-branches-table-body");
+  bodyElement.replaceChildren();
+  for (const branch of branches) {
+    const row = makeElement("tr");
+    row.append(makeElement("td", "", branch.name), makeElement("td", "", "Active"));
+    const actionCell = makeElement("td");
+    const removeButton = makeElement("button", "table-action danger", "Remove");
+    removeButton.type = "button";
+    removeButton.addEventListener("click", async () => {
+      if (!window.confirm(`Remove the "${branch.name}" branch from new visitation entries?`)) return;
+      removeButton.disabled = true;
+      try {
+        await api(`/api/visitations/branches/${branch.id}`, { method: "DELETE" });
+        await loadAdminVisitationSettings();
+        if (appState.module === "visitation") await loadVisitationBranches();
+      } catch (error) {
+        showMessage(document.querySelector("#visitation-branch-message"), error.message, true);
+        removeButton.disabled = false;
+      }
+    });
+    actionCell.append(removeButton);
+    row.append(actionCell);
+    bodyElement.append(row);
+  }
+}
+
+document.querySelector("#visitation-settings-form").addEventListener("submit", async (event) => {
+  event.preventDefault();
+  const button = document.querySelector("#visitation-settings-submit");
+  button.disabled = true;
+  showMessage(document.querySelector("#visitation-folder-status"), "");
+  try {
+    await api("/api/admin/visitations/settings", {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ shareUrl: document.querySelector("#visitation-share-url").value })
+    });
+    showMessage(document.querySelector("#visitation-folder-status"), "SharePoint link saved. A linked staff account will resolve it on first upload.");
+  } catch (error) {
+    showMessage(document.querySelector("#visitation-folder-status"), error.message, true);
+  } finally {
+    button.disabled = false;
+  }
+});
+
+document.querySelector("#visitation-branch-form").addEventListener("submit", async (event) => {
+  event.preventDefault();
+  const input = document.querySelector("#visitation-branch-name");
+  const button = event.currentTarget.querySelector("button[type=submit]");
+  button.disabled = true;
+  showMessage(document.querySelector("#visitation-branch-message"), "");
+  try {
+    await api("/api/visitations/branches", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ name: input.value })
+    });
+    input.value = "";
+    await loadAdminVisitationSettings();
+    if (appState.module === "visitation") await loadVisitationBranches();
+    showMessage(document.querySelector("#visitation-branch-message"), "Branch added.");
+  } catch (error) {
+    showMessage(document.querySelector("#visitation-branch-message"), error.message, true);
+  } finally {
+    button.disabled = false;
+  }
 });
 
 document.querySelectorAll("[data-admin-home]").forEach((button) => {
