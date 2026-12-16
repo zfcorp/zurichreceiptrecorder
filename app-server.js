@@ -246,9 +246,7 @@ function requirePermission(permission) {
 }
 
 
-// Use the least-privileged delegated file scope. The signed-in user can still
-// upload to SharePoint files/folders they can access, while normal staff are
-// not prompted for the tenant-wide Files.ReadWrite.All admin-only permission.
+// Use the least-privileged delegated file scope without tenant-wide file access.
 const MICROSOFT_SCOPES = "offline_access User.Read Files.ReadWrite";
 const MICROSOFT_AUTHORITY = "https://login.microsoftonline.com/organizations/oauth2/v2.0";
 const MAX_RECEIPT_IMAGE_BYTES = 15 * 1024 * 1024;
@@ -753,8 +751,10 @@ function validateVisitationImage(name, type, size) {
 
 async function getVisitationSettings() {
   return (await database.prepare(
-    "SELECT id, share_url, drive_id, folder_id, folder_name FROM client_visitation_settings WHERE id = 1"
-  ).get()) || { id: 1, share_url: "", drive_id: "", folder_id: "", folder_name: "" };
+    "SELECT id, share_url, drive_id, folder_id, folder_name, storage_account_email FROM client_visitation_settings WHERE id = 1"
+  ).get()) || {
+    id: 1, share_url: "", drive_id: "", folder_id: "", folder_name: "", storage_account_email: ""
+  };
 }
 
 function normalizeVisitationEmail(accountEmail) {
@@ -800,17 +800,6 @@ async function saveVisitationAccountTokens(tokens, accountEmail) {
   return values;
 }
 
-async function saveVisitationUserConnection(userId, accountEmail) {
-  await database.prepare(`
-    INSERT INTO client_visitation_user_connections (user_id, account_email)
-    VALUES (?, ?)
-    ON CONFLICT (user_id) DO UPDATE SET
-      account_email = excluded.account_email,
-      connected_at = CURRENT_TIMESTAMP
-    RETURNING user_id
-  `).get(userId, normalizeVisitationEmail(accountEmail));
-}
-
 async function getVisitationAccessToken(userId = null, accountEmail = null) {
   const requestedEmail = accountEmail
     ? normalizeVisitationEmail(accountEmail)
@@ -818,8 +807,8 @@ async function getVisitationAccessToken(userId = null, accountEmail = null) {
   const saved = await getVisitationAccountAuth(requestedEmail);
   if (!saved) {
     throw new Error(requestedEmail
-      ? `The corporate account ${requestedEmail} is not linked. Connect it again.`
-      : "Link your @zurichfinance.com.ph Microsoft account before using this module.");
+      ? `The Microsoft account ${requestedEmail} is not connected. Ask an administrator to reconnect it.`
+      : "The client-visitation OneDrive is not connected. Ask an administrator to connect it.");
   }
   if (saved.access_token && Number(saved.expires_at) > Date.now() + 60000) return saved.access_token;
   const body = new URLSearchParams({
@@ -846,113 +835,12 @@ async function visitationGraphRequest(pathname, options = {}, userId = null, acc
   return fetch(`https://graph.microsoft.com/v1.0${pathname}`, { ...options, headers, cache: "no-store" });
 }
 
-function encodeSharePointSharingUrl(shareUrl) {
-  const encoded = Buffer.from(shareUrl, "utf8").toString("base64")
-    .replace(/=+$/g, "")
-    .replace(/\//g, "_")
-    .replace(/\+/g, "-");
-  return `u!${encoded}`;
-}
+const VISITATION_ONEDRIVE_FOLDER_NAME = "Client Proof of Visitation";
 
-function getGraphTokenDiagnostics(accessToken) {
-  try {
-    const payload = accessToken.split(".")[1];
-    if (!payload) return { appId: "", scopes: [] };
-    const claims = JSON.parse(Buffer.from(payload, "base64url").toString("utf8"));
-    return {
-      appId: typeof claims.azp === "string" ? claims.azp :
-        typeof claims.appid === "string" ? claims.appid : "",
-      scopes: typeof claims.scp === "string" ? claims.scp.split(/\s+/).filter(Boolean) : []
-    };
-  } catch {
-    return { appId: "", scopes: [] };
-  }
-}
-
-async function resolveVisitationFolder(userId = null, accountEmail = null, { verify = true } = {}) {
-  const settings = await getVisitationSettings();
-  if (!settings.share_url) {
-    throw imageInputError("The Proof of Client Visitation SharePoint folder has not been configured yet.", 503);
-  }
-  if (settings.drive_id && settings.folder_id) {
-    if (!verify) return settings;
-    const check = await visitationGraphRequest(
-      `/drives/${encodeURIComponent(settings.drive_id)}/items/${encodeURIComponent(settings.folder_id)}?$select=id,name,folder`,
-      {}, userId, accountEmail
-    );
-    if (check.ok) return settings;
-    if (check.status !== 403 && check.status !== 404) {
-      const result = await check.json().catch(() => ({}));
-      throw imageInputError(
-        `Could not verify the configured SharePoint folder (HTTP ${check.status}): ${result.error?.message || "Microsoft rejected the request."}`,
-        check.status === 401 ? 403 : 502
-      );
-    }
-  }
-  const sharePath = `/shares/${encodeURIComponent(encodeSharePointSharingUrl(settings.share_url))}`;
-  const tokenDiagnostics = getGraphTokenDiagnostics(
-    await getVisitationAccessToken(userId, accountEmail)
-  );
-  const redemption = await visitationGraphRequest(
-    sharePath,
-    { headers: { Prefer: "redeemSharingLink" } },
-    userId,
-    accountEmail
-  );
-  const redemptionResult = await redemption.json().catch(() => ({}));
-  const graphFailure = (response, result, action) => {
-    const graphDetails = [
-      result.error?.code ? `Graph code ${result.error.code}` : "",
-      response.headers.get("request-id") ? `request ID ${response.headers.get("request-id")}` : "",
-      tokenDiagnostics.appId ? `Entra app ID ${tokenDiagnostics.appId}` : "",
-      tokenDiagnostics.scopes.length ? `Graph scopes ${tokenDiagnostics.scopes.join(" ")}` : ""
-    ].filter(Boolean);
-    return imageInputError(
-      `${action} (HTTP ${response.status}${graphDetails.length ? `; ${graphDetails.join("; ")}` : ""}): ${result.error?.message || "Microsoft did not return a valid folder."}`,
-      response.status === 403 ? 403 : response.status === 404 ? 404 : 502
-    );
-  };
-  if (!redemption.ok) {
-    throw graphFailure(redemption, redemptionResult, "Could not redeem the configured SharePoint folder link");
-  }
-  const response = await visitationGraphRequest(
-    `${sharePath}/driveItem?$select=id,name,folder,parentReference,webUrl`,
-    {},
-    userId,
-    accountEmail
-  );
-  const item = await response.json().catch(() => ({}));
-  if (!response.ok || !item.folder || typeof item.id !== "string" ||
-      typeof item.parentReference?.driveId !== "string") {
-    throw graphFailure(response, item, "Could not resolve the configured SharePoint folder");
-  }
-  const updated = {
-    share_url: settings.share_url,
-    drive_id: item.parentReference.driveId,
-    folder_id: item.id,
-    folder_name: item.name
-  };
-  await database.prepare(`
-    UPDATE client_visitation_settings
-    SET share_url = @share_url, drive_id = @drive_id, folder_id = @folder_id,
-      folder_name = @folder_name, updated_at = CURRENT_TIMESTAMP
-    WHERE id = 1
-  `).run(updated);
-  return updated;
-}
-
-function sharePointFolderName(value, fallback = "General") {
-  const safeName = String(value || fallback)
-    .replace(/[~"#%&*:<>?\/\\{|}]/g, "-")
-    .replace(/[. ]+$/g, "")
-    .trim();
-  return (safeName || fallback).slice(0, 80);
-}
-
-async function ensureDriveFolder(driveId, parentId, name, userId = null, accountEmail = null) {
+async function ensureVisitationDriveFolder(driveId, parentId, name, accountEmail) {
   const encodedName = encodeURIComponent(name);
   const checkPath = `/drives/${encodeURIComponent(driveId)}/items/${encodeURIComponent(parentId)}:/${encodedName}?$select=id,name,folder`;
-  let check = await visitationGraphRequest(checkPath, {}, userId, accountEmail);
+  let check = await visitationGraphRequest(checkPath, {}, null, accountEmail);
   if (check.status === 404) {
     const created = await visitationGraphRequest(
       `/drives/${encodeURIComponent(driveId)}/items/${encodeURIComponent(parentId)}/children`,
@@ -964,41 +852,55 @@ async function ensureDriveFolder(driveId, parentId, name, userId = null, account
           folder: {},
           "@microsoft.graph.conflictBehavior": "fail"
         })
-      }, userId, accountEmail
+      }, null, accountEmail
     );
     if (created.status !== 409 && !created.ok) {
       const result = await created.json().catch(() => ({}));
       throw imageInputError(
-        `Could not create the SharePoint folder "${name}" (HTTP ${created.status}): ${result.error?.message || "Microsoft rejected the request."}`,
+        `Could not create the OneDrive folder "${name}" (HTTP ${created.status}): ${result.error?.message || "Microsoft rejected the request."}`,
         created.status === 403 ? 403 : 502
       );
     }
-    check = created.status === 409 ? await visitationGraphRequest(checkPath, {}, userId, accountEmail) : created;
+    check = created.status === 409 ? await visitationGraphRequest(checkPath, {}, null, accountEmail) : created;
   }
   const folder = await check.json().catch(() => ({}));
-  if (!check.ok || !folder.folder || typeof folder.id !== "string") {
+  if (!check.ok || !folder.folder || typeof folder.id !== "string" || folder.name !== name) {
     throw imageInputError(
-      `Could not access the SharePoint folder "${name}" (HTTP ${check.status}): ${folder.error?.message || "Microsoft did not return a valid folder."}`,
+      `Could not access the OneDrive folder "${name}" (HTTP ${check.status}): ${folder.error?.message || "Microsoft did not return a valid folder."}`,
       check.status === 403 ? 403 : 502
     );
   }
   return folder.id;
 }
 
-async function ensureVisitationUserFolder(displayName, branchName, userId = null, accountEmail = null) {
-  const settings = await resolveVisitationFolder(userId, accountEmail);
-  const branchFolderName = sharePointFolderName(branchName, "General");
-  const userFolderName = sharePointFolderName(displayName, "Staff");
-  const branchFolderId = await ensureDriveFolder(
-    settings.drive_id, settings.folder_id, branchFolderName, userId, accountEmail
+async function ensureVisitationUserFolder(displayName, accountEmail) {
+  const driveResponse = await visitationGraphRequest("/me/drive?$select=id", {}, null, accountEmail);
+  const drive = await driveResponse.json().catch(() => ({}));
+  if (!driveResponse.ok || typeof drive.id !== "string") {
+    throw imageInputError(
+      `Could not access the proof OneDrive (HTTP ${driveResponse.status}): ${drive.error?.message || "Microsoft did not return a drive."}`,
+      driveResponse.status === 403 ? 403 : 502
+    );
+  }
+  const rootResponse = await visitationGraphRequest("/me/drive/root?$select=id,name,folder", {}, null, accountEmail);
+  const root = await rootResponse.json().catch(() => ({}));
+  if (!rootResponse.ok || typeof root.id !== "string" || !root.folder) {
+    throw imageInputError(
+      `Could not access the proof OneDrive root (HTTP ${rootResponse.status}): ${root.error?.message || "Microsoft did not return a folder."}`,
+      rootResponse.status === 403 ? 403 : 502
+    );
+  }
+  const rootFolderId = await ensureVisitationDriveFolder(
+    drive.id, root.id, VISITATION_ONEDRIVE_FOLDER_NAME, accountEmail
   );
-  const userFolderId = await ensureDriveFolder(
-    settings.drive_id, branchFolderId, userFolderName, userId, accountEmail
+  const staffFolderName = oneDriveFolderName(displayName);
+  const staffFolderId = await ensureVisitationDriveFolder(
+    drive.id, rootFolderId, staffFolderName, accountEmail
   );
   return {
-    driveId: settings.drive_id,
-    folderId: userFolderId,
-    path: `${branchFolderName}/${userFolderName}`
+    driveId: drive.id,
+    folderId: staffFolderId,
+    path: `${VISITATION_ONEDRIVE_FOLDER_NAME}/${staffFolderName}`
   };
 }
 
@@ -1045,16 +947,17 @@ async function createVisitationUploadSession(request) {
     throw imageInputError("Ask an administrator to assign your primary organization unit before uploading visitation proofs.", 403);
   }
   const attachment = validateVisitationImage(name, type, size);
-  const connection = await getVisitationUserConnection(request.user.id);
-  if (!connection) throw imageInputError("Link your @zurichfinance.com.ph Microsoft account first.", 403);
   if (!process.env.MICROSOFT_CLIENT_ID || !process.env.MICROSOFT_CLIENT_SECRET) {
     throw imageInputError("Microsoft credentials are not configured on the server.", 503);
   }
+  const settings = await getVisitationSettings();
+  const accountEmail = normalizeVisitationEmail(settings.storage_account_email);
+  if (!accountEmail) {
+    throw imageInputError("Ask an administrator to connect the dedicated client-visitation OneDrive account.", 503);
+  }
   const folder = await ensureVisitationUserFolder(
     request.user.displayName,
-    "General",
-    request.user.id,
-    connection.account_email
+    accountEmail
   );
   const safeName = name.replace(/[^A-Za-z0-9._-]/g, "_").slice(-90) || "visitation-image";
   const filename = `${Date.now()}-${crypto.randomUUID()}-${safeName}`;
@@ -1065,19 +968,19 @@ async function createVisitationUploadSession(request) {
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ item: { "@microsoft.graph.conflictBehavior": "rename" } })
     },
-    request.user.id,
-    connection.account_email
+    null,
+    accountEmail
   );
   const session = await sessionResponse.json().catch(() => ({}));
   if (!sessionResponse.ok || typeof session.uploadUrl !== "string") {
     throw imageInputError(
-      `Could not start the SharePoint upload session (HTTP ${sessionResponse.status}): ${session.error?.message || "Microsoft did not return an upload URL."}`,
+      `Could not start the OneDrive upload session (HTTP ${sessionResponse.status}): ${session.error?.message || "Microsoft did not return an upload URL."}`,
       sessionResponse.status === 403 ? 403 : 502
     );
   }
   const expiresAt = Date.parse(session.expirationDateTime);
   if (!Number.isSafeInteger(expiresAt) || expiresAt <= Date.now()) {
-    throw new Error("Microsoft returned an invalid SharePoint upload session.");
+    throw new Error("Microsoft returned an invalid OneDrive upload session.");
   }
   const uploadToken = signVisitationUploadToken({
     uploadUrl: session.uploadUrl,
@@ -1090,7 +993,7 @@ async function createVisitationUploadSession(request) {
     type: attachment.type,
     userId: request.user.id,
     organizationUnitId: primaryUnit.id,
-    accountEmail: connection.account_email,
+    accountEmail,
     expiresAt
   });
   return { uploadToken, chunkSize: MAX_VISITATION_FILE_CHUNK_BYTES };
@@ -1104,14 +1007,14 @@ async function deleteVisitationFile(fileId, driveId, accountEmail, notFoundIsSuc
     accountEmail
   );
   if (!response.ok && !(response.status === 404 && notFoundIsSuccess)) {
-    throw new Error(`Could not remove the unused SharePoint image: ${await response.text()}`);
+    throw new Error(`Could not remove the unused OneDrive image: ${await response.text()}`);
   }
 }
 
 async function completeVisitationUpload(uploadToken, fileId, userId) {
   const session = readVisitationUploadToken(uploadToken, userId);
   if (typeof fileId !== "string" || !fileId || fileId.length > 1024) {
-    throw imageInputError("The uploaded SharePoint image could not be identified.");
+    throw imageInputError("The uploaded OneDrive image could not be identified.");
   }
   const itemResponse = await visitationGraphRequest(
     `/drives/${encodeURIComponent(session.driveId)}/items/${encodeURIComponent(fileId)}?$select=id,name,size,parentReference`,
@@ -1122,7 +1025,7 @@ async function completeVisitationUpload(uploadToken, fileId, userId) {
   const item = await itemResponse.json().catch(() => ({}));
   if (!itemResponse.ok || item.name !== session.fileName || Number(item.size) !== session.size ||
       item.parentReference?.driveId !== session.driveId || item.parentReference?.id !== session.folderId) {
-    throw imageInputError("The uploaded image could not be verified in the SharePoint folder.");
+    throw imageInputError("The uploaded image could not be verified in the OneDrive folder.");
   }
   const existingAttachment = await database.prepare(
     "SELECT id FROM client_visitation_attachments WHERE file_id = ?"
@@ -1186,7 +1089,7 @@ async function uploadVisitationImageChunk(request, response) {
     const result = await upload.json().catch(() => ({}));
     if (!upload.ok && upload.status !== 202) {
       return response.status(upload.status === 403 ? 403 : 502).json({
-        error: `SharePoint rejected the image upload chunk (HTTP ${upload.status}): ${result.error?.message || "Microsoft rejected the upload."}`
+        error: `OneDrive rejected the image upload chunk (HTTP ${upload.status}): ${result.error?.message || "Microsoft rejected the upload."}`
       });
     }
     response.json({
@@ -1194,7 +1097,7 @@ async function uploadVisitationImageChunk(request, response) {
       fileId: typeof result.id === "string" ? result.id : null
     });
   } catch (error) {
-    response.status(502).json({ error: error instanceof Error ? error.message : "Could not send image chunk to SharePoint." });
+    response.status(502).json({ error: error instanceof Error ? error.message : "Could not send image chunk to OneDrive." });
   }
 }
 
@@ -1648,15 +1551,46 @@ app.get("/api/onedrive/connect", requirePermission("users:manage"), (request, re
   response.setHeader("Set-Cookie", [`onedrive_oauth_state=${state}; Max-Age=600; Path=/; HttpOnly; SameSite=Lax${isProduction ? "; Secure" : ""}`]);
   response.redirect(url.toString());
 });
+app.get("/api/admin/visitations/connect", requirePermission("visitations:settings_manage"), (request, response) => {
+  if (!process.env.MICROSOFT_CLIENT_ID || !process.env.MICROSOFT_CLIENT_SECRET) {
+    return response.status(503).send("Set Microsoft client credentials in the server environment first.");
+  }
+  const state = crypto.randomBytes(24).toString("hex");
+  const url = new URL(`${MICROSOFT_AUTHORITY}/authorize`);
+  url.searchParams.set("client_id", process.env.MICROSOFT_CLIENT_ID);
+  url.searchParams.set("response_type", "code");
+  url.searchParams.set("redirect_uri", microsoftRedirectUri(request));
+  url.searchParams.set("response_mode", "query");
+  url.searchParams.set("scope", MICROSOFT_SCOPES);
+  url.searchParams.set("prompt", "select_account");
+  url.searchParams.set("state", state);
+  response.setHeader("Set-Cookie", [
+    `visitation_storage_oauth_state=${state}; Max-Age=600; Path=/; HttpOnly; SameSite=Lax${isProduction ? "; Secure" : ""}`
+  ]);
+  response.redirect(url.toString());
+});
 app.get("/api/onedrive/callback", async (request, response) => {
   const state = typeof request.query.state === "string" ? request.query.state : "";
-  const savedState = request.cookies?.onedrive_oauth_state || "";
+  const visitationStorageState = request.cookies?.visitation_storage_oauth_state || "";
+  const receiptStorageState = request.cookies?.onedrive_oauth_state || "";
+  const isVisitationStorageFlow = Boolean(state && visitationStorageState && state === visitationStorageState);
+  const savedState = isVisitationStorageFlow ? visitationStorageState : receiptStorageState;
   const code = typeof request.query.code === "string" ? request.query.code : "";
   const oauthError = typeof request.query.error_description === "string" ? request.query.error_description :
     typeof request.query.error === "string" ? request.query.error : "";
-  const clearCookie = `onedrive_oauth_state=; Max-Age=0; Path=/; HttpOnly; SameSite=Lax${isProduction ? "; Secure" : ""}`;
-  if (oauthError) { response.setHeader("Set-Cookie",[clearCookie]); return response.status(400).send(`Microsoft sign-in failed: ${oauthError}`); }
-  if (!code || !state || !savedState || state !== savedState) { response.setHeader("Set-Cookie",[clearCookie]); return response.status(400).send("Invalid OneDrive sign-in state. Try connecting again."); }
+  const clearCookies = [
+    `onedrive_oauth_state=; Max-Age=0; Path=/; HttpOnly; SameSite=Lax${isProduction ? "; Secure" : ""}`,
+    `visitation_storage_oauth_state=; Max-Age=0; Path=/; HttpOnly; SameSite=Lax${isProduction ? "; Secure" : ""}`
+  ];
+  response.setHeader("Set-Cookie", clearCookies);
+  if (oauthError) return response.status(400).send(`Microsoft sign-in failed: ${oauthError}`);
+  if (!code || !state || !savedState || state !== savedState) {
+    return response.status(400).send("Invalid OneDrive sign-in state. Try connecting again.");
+  }
+  if (isVisitationStorageFlow && (!request.user ||
+      !request.user.permissions.includes("visitations:settings_manage"))) {
+    return response.status(request.user ? 403 : 401).send("Sign in with client-visitation settings permission to connect proof storage.");
+  }
   try {
     const body = new URLSearchParams({client_id:process.env.MICROSOFT_CLIENT_ID || "",
       client_secret:process.env.MICROSOFT_CLIENT_SECRET || "", grant_type:"authorization_code", code,
@@ -1669,102 +1603,34 @@ app.get("/api/onedrive/callback", async (request, response) => {
       {headers:{Authorization:`Bearer ${tokens.access_token}`},cache:"no-store"});
     const profile = await profileResponse.json();
     if (!profileResponse.ok) throw new Error(profile.error?.message || "Could not verify Microsoft account.");
-    const email = String(profile.mail || profile.userPrincipalName || "").trim();
+    const email = normalizeOneDriveAccountEmail(profile.mail || profile.userPrincipalName);
     if (!email) throw new Error("Microsoft did not return an account email.");
-    await storeOneDriveTokens(tokens, email, false);
-    response.setHeader("Set-Cookie",[clearCookie]);
-    response.redirect("/?onedrive=connected");
+    if (isVisitationStorageFlow) {
+      if (!email.endsWith(ZURICH_MICROSOFT_DOMAIN)) {
+        return response.status(403).send("Only @zurichfinance.com.ph corporate accounts can store client-visitation proofs.");
+      }
+      const receiptAccount = await getOneDriveAuth();
+      if (normalizeOneDriveAccountEmail(receiptAccount?.account_email) === email) {
+        return response.status(400).send("Choose a different Microsoft account from the one used for receipt attachments.");
+      }
+      await saveVisitationAccountTokens(tokens, email);
+      await database.prepare(`
+        UPDATE client_visitation_settings
+        SET storage_account_email = ?, updated_at = CURRENT_TIMESTAMP
+        WHERE id = 1
+      `).run(email);
+      response.redirect("/?visitationStorage=connected");
+    } else {
+      const visitationSettings = await getVisitationSettings();
+      if (normalizeOneDriveAccountEmail(visitationSettings.storage_account_email) === email) {
+        return response.status(400).send("Choose a different Microsoft account from the one used for client-visitation proofs.");
+      }
+      await storeOneDriveTokens(tokens, email, false);
+      response.redirect("/?onedrive=connected");
+    }
   } catch (error) {
-    response.setHeader("Set-Cookie",[clearCookie]);
     response.status(502).send(`Could not connect OneDrive: ${error instanceof Error ? error.message : "unknown error"}`);
   }
-});
-
-app.get("/api/visitation/status", requireAuth, async (request, response) => {
-  const settings = await getVisitationSettings();
-  const connection = await getVisitationUserConnection(request.user.id);
-  response.json({
-    configured: Boolean(process.env.MICROSOFT_CLIENT_ID && process.env.MICROSOFT_CLIENT_SECRET),
-    connected: Boolean(connection),
-    accountEmail: connection?.account_email || null,
-    shareConfigured: Boolean(settings.share_url),
-    shareUrl: settings.share_url || null,
-    folderName: settings.folder_name || null
-  });
-});
-
-app.get("/api/visitation/connect", requireAuth, (request, response) => {
-  if (!request.user.permissions.includes("visitations:create")) {
-    return response.status(403).json({ error: "Your user group cannot link a corporate account for client visitation." });
-  }
-  if (!process.env.MICROSOFT_CLIENT_ID || !process.env.MICROSOFT_CLIENT_SECRET) {
-    return response.status(503).send("Set Microsoft client credentials in the server environment first.");
-  }
-  const state = crypto.randomBytes(24).toString("hex");
-  const url = new URL(`${MICROSOFT_AUTHORITY}/authorize`);
-  url.searchParams.set("client_id", process.env.MICROSOFT_CLIENT_ID);
-  url.searchParams.set("response_type", "code");
-  url.searchParams.set("redirect_uri", microsoftRedirectUri(request).replace("/api/onedrive/callback", "/api/visitation/microsoft/callback"));
-  url.searchParams.set("response_mode", "query");
-  url.searchParams.set("scope", MICROSOFT_SCOPES);
-  url.searchParams.set("prompt", "select_account");
-  url.searchParams.set("state", state);
-  response.setHeader("Set-Cookie", [
-    `visitation_oauth_state=${state}; Max-Age=600; Path=/; HttpOnly; SameSite=Lax${isProduction ? "; Secure" : ""}`
-  ]);
-  response.redirect(url.toString());
-});
-
-app.get("/api/visitation/microsoft/callback", requireAuth, async (request, response) => {
-  const state = typeof request.query.state === "string" ? request.query.state : "";
-  const savedState = request.cookies?.visitation_oauth_state || "";
-  const code = typeof request.query.code === "string" ? request.query.code : "";
-  const oauthError = typeof request.query.error_description === "string" ? request.query.error_description :
-    typeof request.query.error === "string" ? request.query.error : "";
-  const clearCookie = `visitation_oauth_state=; Max-Age=0; Path=/; HttpOnly; SameSite=Lax${isProduction ? "; Secure" : ""}`;
-  response.setHeader("Set-Cookie", [clearCookie]);
-  if (oauthError) return response.status(400).send(`Microsoft sign-in failed: ${oauthError}`);
-  if (!code || !state || !savedState || state !== savedState) {
-    return response.status(400).send("Invalid corporate sign-in state. Try linking again.");
-  }
-  try {
-    const body = new URLSearchParams({
-      client_id: process.env.MICROSOFT_CLIENT_ID || "",
-      client_secret: process.env.MICROSOFT_CLIENT_SECRET || "",
-      grant_type: "authorization_code", code,
-      redirect_uri: microsoftRedirectUri(request).replace("/api/onedrive/callback", "/api/visitation/microsoft/callback"),
-      scope: MICROSOFT_SCOPES
-    });
-    const tokenResponse = await fetch(`${MICROSOFT_AUTHORITY}/token`, {
-      method: "POST",
-      headers: { "Content-Type": "application/x-www-form-urlencoded" },
-      body, cache: "no-store"
-    });
-    const tokens = await tokenResponse.json();
-    if (!tokenResponse.ok) throw new Error(tokens.error_description || tokens.error || "Microsoft token exchange failed.");
-    const profileResponse = await fetch("https://graph.microsoft.com/v1.0/me?$select=mail,userPrincipalName", {
-      headers: { Authorization: `Bearer ${tokens.access_token}` }, cache: "no-store"
-    });
-    const profile = await profileResponse.json();
-    if (!profileResponse.ok) throw new Error(profile.error?.message || "Could not verify Microsoft account.");
-    const email = normalizeVisitationEmail(profile.mail || profile.userPrincipalName);
-    if (!email) throw new Error("Microsoft did not return an account email.");
-    if (!email.endsWith(ZURICH_MICROSOFT_DOMAIN)) {
-      return response.status(403).send("Only @zurichfinance.com.ph corporate accounts can be linked.");
-    }
-    await saveVisitationAccountTokens(tokens, email);
-    await saveVisitationUserConnection(request.user.id, email);
-    response.redirect("/?visitation=connected");
-  } catch (error) {
-    response.status(502).send(`Could not link corporate account: ${error instanceof Error ? error.message : "unknown error"}`);
-  }
-});
-
-app.delete("/api/visitation/connection", requireAuth, async (request, response) => {
-  await database.prepare(
-    "DELETE FROM client_visitation_user_connections WHERE user_id = ?"
-  ).run(request.user.id);
-  response.json({ connected: false });
 });
 
 app.post(
@@ -1776,7 +1642,7 @@ app.post(
       response.status(201).json(session);
     } catch (error) {
       const statusCode = [400, 403, 404, 503].includes(error?.statusCode) ? error.statusCode : 502;
-      response.status(statusCode).json({ error: error instanceof Error ? error.message : "Could not start the SharePoint image upload." });
+      response.status(statusCode).json({ error: error instanceof Error ? error.message : "Could not start the OneDrive image upload." });
     }
   }
 );
@@ -1867,25 +1733,22 @@ app.delete("/api/visitations/branches/:id", requirePermission("visitations:setti
 
 app.get("/api/admin/visitations/settings", requirePermission("visitations:settings_manage"), async (_request, response) => {
   const settings = await getVisitationSettings();
+  const storageAccountEmail = normalizeVisitationEmail(settings.storage_account_email);
+  const storageAccount = storageAccountEmail ? await getVisitationAccountAuth(storageAccountEmail) : null;
   response.json({
-    shareUrl: settings.share_url,
-    driveId: settings.drive_id,
-    folderId: settings.folder_id,
-    folderName: settings.folder_name
+    configured: Boolean(process.env.MICROSOFT_CLIENT_ID && process.env.MICROSOFT_CLIENT_SECRET),
+    connected: Boolean(storageAccount),
+    storageAccountEmail: storageAccount?.account_email || null
   });
 });
 
-app.put("/api/admin/visitations/settings", requirePermission("visitations:settings_manage"), async (request, response) => {
-  const shareUrl = typeof request.body?.shareUrl === "string" ? request.body.shareUrl.trim() : "";
-  if (!shareUrl.startsWith("https://zurichfinancecorp.sharepoint.com/")) {
-    return response.status(400).json({ error: "Use a SharePoint link that starts with https://zurichfinancecorp.sharepoint.com/." });
-  }
+app.delete("/api/admin/visitations/storage-connection", requirePermission("visitations:settings_manage"), async (_request, response) => {
   await database.prepare(`
     UPDATE client_visitation_settings
-    SET share_url = ?, drive_id = '', folder_id = '', folder_name = '', updated_at = CURRENT_TIMESTAMP
+    SET storage_account_email = '', updated_at = CURRENT_TIMESTAMP
     WHERE id = 1
-  `).run(shareUrl);
-  response.json({ updated: true });
+  `).run();
+  response.json({ connected: false });
 });
 
 app.get("/api/visitations", requireAuth, async (request, response) => {
@@ -2012,7 +1875,7 @@ app.post("/api/visitations", requirePermission("visitations:create"), async (req
       try {
         await deleteVisitationFile(attachment.fileId, attachment.driveId, attachment.accountEmail);
       } catch (cleanupError) {
-        console.error("Could not clean up SharePoint image after visitation save failure:", cleanupError);
+        console.error("Could not clean up OneDrive image after visitation save failure:", cleanupError);
       }
     }
     const statusCode = error?.statusCode === 400 || error?.statusCode === 403 || error?.statusCode === 503 ? error.statusCode : 502;
@@ -2050,7 +1913,7 @@ app.get("/api/visitations/:id/attachments/:attachmentId", requireAuth, async (re
     if (!file.ok) {
       const result = await file.json().catch(() => ({}));
       return response.status(502).json({
-        error: result.error?.message || `Could not load image from SharePoint (HTTP ${file.status}).`
+        error: result.error?.message || `Could not load image from OneDrive (HTTP ${file.status}).`
       });
     }
     const name = (row.name || "visitation-image").replace(/[<>:"/\\|?*\u0000-\u001f]/g, "_");
@@ -2089,7 +1952,7 @@ app.delete("/api/visitations/:id", requireAuth, async (request, response) => {
       await deleteVisitationFile(attachment.file_id, attachment.drive_id, attachment.account_email);
     } catch (error) {
       return response.status(502).json({
-        error: error instanceof Error ? error.message : "Could not delete the SharePoint images."
+        error: error instanceof Error ? error.message : "Could not delete the OneDrive images."
       });
     }
   }

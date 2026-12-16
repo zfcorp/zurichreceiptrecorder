@@ -27,11 +27,6 @@
             <strong id="account-profile-name"></strong>
             <span id="account-profile-group"></span>
           </div>
-          <section class="profile-visitation-account" id="profile-visitation-account" hidden>
-            <p class="eyebrow">CLIENT VISITATION</p>
-            <p id="profile-visitation-status" class="visitation-connection-status">Checking connection…</p>
-            <button class="primary-button compact-button" id="profile-visitation-connect-button" type="button">Link corporate account</button>
-          </section>
           <button class="secondary-button account-signout-button" id="account-signout-button" type="button">Sign out</button>
         </section>
       </div>
@@ -294,7 +289,7 @@
             <button class="admin-module-card" data-admin-open="visitation" type="button">
               <span class="admin-module-icon" aria-hidden="true">07</span>
               <span class="admin-module-title">Client visitation</span>
-              <span class="admin-module-description">Configure the SharePoint folder used for visitation proofs.</span>
+              <span class="admin-module-description">Connect the separate OneDrive account used for visitation proofs.</span>
               <span class="admin-module-link">Open client visitation <span aria-hidden="true">→</span></span>
             </button>
           </section>
@@ -322,18 +317,19 @@
               <div class="admin-section-heading">
                 <div>
                   <h3>Proof of Client Visitation</h3>
-                  <p>Paste the SharePoint folder link. Proof images use the existing General/staff folder layout; organization assignments control access in the app.</p>
+                  <p>Connect a dedicated OneDrive account for proof images, separate from receipt attachments. Organization assignments control access in the app.</p>
                 </div>
               </div>
             </div>
-            <form class="admin-form" id="visitation-settings-form">
-              <label for="visitation-share-url">SharePoint folder link</label>
-              <input id="visitation-share-url" type="url" placeholder="https://zurichfinancecorp.sharepoint.com/:f:/s/..." required>
-              <p id="visitation-folder-status" class="admin-message" role="status" aria-live="polite"></p>
+            <div class="onedrive-connection-card">
+              <p class="eyebrow">PROOF STORAGE</p>
+              <p id="visitation-folder-status" class="onedrive-status" role="status" aria-live="polite">Checking proof OneDrive connection…</p>
+              <p class="onedrive-help">New images are saved under <strong>Client Proof of Visitation/&lt;staff member&gt;</strong>. Staff do not need to link their own Microsoft accounts. Existing SharePoint proofs remain in their current location.</p>
               <div class="form-actions">
-                <button class="primary-button compact-button" type="submit" id="visitation-settings-submit">Save SharePoint link</button>
+                <button class="primary-button compact-button" id="visitation-storage-connect-button" type="button">Connect proof OneDrive</button>
+                <button class="secondary-button" id="visitation-storage-disconnect-button" type="button" hidden>Disconnect</button>
               </div>
-            </form>
+            </div>
           </section>
 
           <section class="admin-pane" id="admin-organization-pane" data-admin-module="organization" hidden>

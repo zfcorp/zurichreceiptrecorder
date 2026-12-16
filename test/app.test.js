@@ -99,7 +99,8 @@ test("client visitation form collects proof images without requiring visit detai
   const response = await fetch(new URL("/index.html", baseUrl));
   const html = await response.text();
   assert.match(html, /id="visitation-images"[^>]*multiple required/);
-  assert.match(html, /id="profile-visitation-connect-button"/);
+  assert.match(html, /id="visitation-storage-connect-button"/);
+  assert.doesNotMatch(html, /profile-visitation-connect-button/);
   assert.doesNotMatch(html, /id="visitation-connection-status"/);
   assert.doesNotMatch(html, /id="visitation-connect-button"/);
   for (const fieldId of [
@@ -124,7 +125,7 @@ test("session cookie is available for Microsoft OAuth callback redirects", async
   assert.match(setCookie, /SameSite=Lax/);
 
   const cookie = setCookie.split(";")[0];
-  const connection = await fetch(`${baseUrl}/api/visitation/connect`, {
+  const connection = await fetch(`${baseUrl}/api/admin/visitations/connect`, {
     headers: { cookie },
     redirect: "manual"
   });
@@ -132,8 +133,9 @@ test("session cookie is available for Microsoft OAuth callback redirects", async
   const loginUrl = new URL(connection.headers.get("location"));
   assert.equal(
     new URL(loginUrl.searchParams.get("redirect_uri")).pathname,
-    "/api/visitation/microsoft/callback"
+    "/api/onedrive/callback"
   );
+  assert.match(connection.headers.get("set-cookie"), /visitation_storage_oauth_state=/);
 });
 
 test("client visitation submissions no longer require typed visit metadata", async () => {
@@ -549,8 +551,8 @@ test("OneDrive connection uses organizational accounts and legacy image uploads 
   assert.match((await response.json()).error, /older app versions.*3 MB or smaller/);
 });
 
-test("visitation Microsoft callback saves tokens and the signed-in user's account connection", async () => {
-  const connection = await fetch(`${baseUrl}/api/visitation/connect`, {
+test("admin OneDrive callback connects separate proof storage without staff account linking", async () => {
+  const connection = await fetch(`${baseUrl}/api/admin/visitations/connect`, {
     headers: { cookie: adminCookie },
     redirect: "manual"
   });
@@ -558,7 +560,21 @@ test("visitation Microsoft callback saves tokens and the signed-in user's accoun
   const loginUrl = new URL(connection.headers.get("location"));
   const state = loginUrl.searchParams.get("state");
   const stateCookie = connection.headers.get("set-cookie").split(";")[0];
-  const accountEmail = "visitation-oauth-test@zurichfinance.com.ph";
+  const accountEmail = "proof-storage-oauth-test@zurichfinance.com.ph";
+  const receiptAccountEmail = "receipt-storage-oauth-test@zurichfinance.com.ph";
+  const previousReceiptAuth = await server.database.prepare(
+    "SELECT access_token, refresh_token, expires_at, account_email FROM onedrive_auth WHERE id = 1"
+  ).get();
+  await server.database.prepare(`
+    INSERT INTO onedrive_auth (id, access_token, refresh_token, expires_at, account_email)
+    VALUES (1, 'receipt-access-token', 'receipt-refresh-token', ?, ?)
+    ON CONFLICT (id) DO UPDATE SET
+      access_token = excluded.access_token,
+      refresh_token = excluded.refresh_token,
+      expires_at = excluded.expires_at,
+      account_email = excluded.account_email
+  `).run(Date.now() + 3600000, receiptAccountEmail);
+  let oauthAccountEmail = accountEmail;
   const originalFetch = global.fetch;
 
   try {
@@ -573,35 +589,22 @@ test("visitation Microsoft callback saves tokens and the signed-in user's accoun
       }
       if (String(url).startsWith("https://graph.microsoft.com/v1.0/me?")) {
         return new Response(JSON.stringify({
-          mail: accountEmail,
-          userPrincipalName: accountEmail
+          mail: oauthAccountEmail,
+          userPrincipalName: oauthAccountEmail
         }), { status: 200, headers: { "content-type": "application/json" } });
       }
-      throw new Error(`Unexpected request while linking visitation account: ${url}`);
+      throw new Error(`Unexpected request while connecting proof storage: ${url}`);
     };
 
     const callback = await fetch(
-      `${baseUrl}/api/visitation/microsoft/callback?code=visitation-code&state=${state}`,
+      `${baseUrl}/api/onedrive/callback?code=visitation-code&state=${state}`,
       {
         headers: { cookie: `${adminCookie}; ${stateCookie}` },
         redirect: "manual"
       }
     );
     assert.equal(callback.status, 302);
-    assert.equal(callback.headers.get("location"), "/?visitation=connected");
-
-    const user = await server.database.prepare(
-      "SELECT id FROM users WHERE username = ?"
-    ).get("admin");
-    const linkedAccount = await server.database.prepare(`
-      SELECT user_id, account_email
-      FROM client_visitation_user_connections
-      WHERE user_id = ?
-    `).get(user.id);
-    assert.deepEqual(linkedAccount, {
-      user_id: user.id,
-      account_email: accountEmail
-    });
+    assert.equal(callback.headers.get("location"), "/?visitationStorage=connected");
     const savedTokens = await server.database.prepare(`
       SELECT account_email, refresh_token
       FROM client_visitation_microsoft_accounts
@@ -611,14 +614,80 @@ test("visitation Microsoft callback saves tokens and the signed-in user's accoun
       account_email: accountEmail,
       refresh_token: "visitation-refresh-token"
     });
+    const settings = await server.database.prepare(`
+      SELECT storage_account_email FROM client_visitation_settings WHERE id = 1
+    `).get();
+    assert.equal(settings.storage_account_email, accountEmail);
+    const status = await json(await fetch(`${baseUrl}/api/admin/visitations/settings`, {
+      headers: { cookie: adminCookie }
+    }));
+    assert.deepEqual(status, {
+      configured: true,
+      connected: true,
+      storageAccountEmail: accountEmail
+    });
+
+    const sameReceiptAccountConnection = await fetch(`${baseUrl}/api/admin/visitations/connect`, {
+      headers: { cookie: adminCookie },
+      redirect: "manual"
+    });
+    const sameReceiptAccountState = new URL(sameReceiptAccountConnection.headers.get("location"))
+      .searchParams.get("state");
+    const sameReceiptAccountCookie = sameReceiptAccountConnection.headers.get("set-cookie").split(";")[0];
+    oauthAccountEmail = receiptAccountEmail;
+    const duplicateProofCallback = await fetch(
+      `${baseUrl}/api/onedrive/callback?code=duplicate-proof-code&state=${sameReceiptAccountState}`,
+      { headers: { cookie: `${adminCookie}; ${sameReceiptAccountCookie}` }, redirect: "manual" }
+    );
+    assert.equal(duplicateProofCallback.status, 400);
+    assert.match(await duplicateProofCallback.text(), /different Microsoft account/);
+
+    const sameProofAccountConnection = await fetch(`${baseUrl}/api/onedrive/connect`, {
+      headers: { cookie: adminCookie },
+      redirect: "manual"
+    });
+    const sameProofAccountState = new URL(sameProofAccountConnection.headers.get("location"))
+      .searchParams.get("state");
+    const sameProofAccountCookie = sameProofAccountConnection.headers.get("set-cookie").split(";")[0];
+    oauthAccountEmail = accountEmail;
+    const duplicateReceiptCallback = await fetch(
+      `${baseUrl}/api/onedrive/callback?code=duplicate-receipt-code&state=${sameProofAccountState}`,
+      { headers: { cookie: `${adminCookie}; ${sameProofAccountCookie}` }, redirect: "manual" }
+    );
+    assert.equal(duplicateReceiptCallback.status, 400);
+    assert.match(await duplicateReceiptCallback.text(), /different Microsoft account/);
+
+    const disconnected = await fetch(`${baseUrl}/api/admin/visitations/storage-connection`, {
+      method: "DELETE",
+      headers: { cookie: adminCookie }
+    });
+    assert.equal(disconnected.status, 200);
+    assert.deepEqual(await disconnected.json(), { connected: false });
+    const retainedTokens = await server.database.prepare(`
+      SELECT account_email FROM client_visitation_microsoft_accounts WHERE account_email = ?
+    `).get(accountEmail);
+    assert.deepEqual(retainedTokens, { account_email: accountEmail });
   } finally {
     global.fetch = originalFetch;
     await server.database.prepare(
-      "DELETE FROM client_visitation_user_connections WHERE user_id = (SELECT id FROM users WHERE username = ?)"
-    ).run("admin");
+      "UPDATE client_visitation_settings SET storage_account_email = '' WHERE id = 1"
+    ).run();
     await server.database.prepare(
       "DELETE FROM client_visitation_microsoft_accounts WHERE account_email = ?"
     ).run(accountEmail);
+    if (previousReceiptAuth) {
+      await server.database.prepare(`
+        UPDATE onedrive_auth SET access_token = ?, refresh_token = ?, expires_at = ?, account_email = ?
+        WHERE id = 1
+      `).run(
+        previousReceiptAuth.access_token,
+        previousReceiptAuth.refresh_token,
+        previousReceiptAuth.expires_at,
+        previousReceiptAuth.account_email
+      );
+    } else {
+      await server.database.prepare("DELETE FROM onedrive_auth WHERE id = 1").run();
+    }
   }
 });
 
@@ -1493,29 +1562,13 @@ test("organization assignments scope receipts and visitations and tag new receip
   }
 
   const previousSettings = await server.database.prepare(`
-    SELECT share_url, drive_id, folder_id, folder_name
-    FROM client_visitation_settings WHERE id = 1
+    SELECT storage_account_email FROM client_visitation_settings WHERE id = 1
   `).get();
-  const previousReaderConnection = await server.database.prepare(`
-    SELECT account_email FROM client_visitation_user_connections WHERE user_id = ?
-  `).get(readerId);
-  const uploadAccount = "orgreader-upload@zurichfinance.com.ph";
+  const uploadAccount = "proof-storage-upload@zurichfinance.com.ph";
   await server.database.prepare(`
-    UPDATE client_visitation_settings
-    SET share_url = 'https://zurichfinancecorp.sharepoint.com/test',
-      drive_id = 'org-share-drive', folder_id = 'org-share-root', folder_name = 'Test folder'
-    WHERE id = 1
-  `).run();
-  await server.database.prepare(`
-    INSERT INTO client_visitation_user_connections (user_id, account_email)
-    VALUES (?, ?)
-    ON CONFLICT (user_id) DO UPDATE SET account_email = excluded.account_email
-  `).run(readerId, uploadAccount);
-  const graphTokenPayload = Buffer.from(JSON.stringify({
-    azp: "visitation-test-client",
-    scp: "User.Read Files.ReadWrite"
-  })).toString("base64url");
-  const graphAccessToken = `header.${graphTokenPayload}.signature`;
+    UPDATE client_visitation_settings SET storage_account_email = ? WHERE id = 1
+  `).run(uploadAccount);
+  const graphAccessToken = "proof-storage-upload-access-token";
   await server.database.prepare(`
     INSERT INTO client_visitation_microsoft_accounts (
       account_email, access_token, refresh_token, expires_at
@@ -1523,54 +1576,53 @@ test("organization assignments scope receipts and visitations and tag new receip
     VALUES (?, ?, 'org-upload-refresh', ?)
   `).run(uploadAccount, graphAccessToken, Date.now() + 3600000);
   const originalFolderFetch = global.fetch;
-  const sharePointRequests = [];
+  const graphRequests = [];
   const visitationSessionUrl = "https://contoso.up.1drv.com/org-visitation-session";
-  let sharingLinkPreferHeader = null;
-  const shareLinkLookupPaths = [];
   let uploadedVisitationFileName = null;
-  let denyGeneralFolder = false;
-  let denySharingLink = false;
+  let proofRootCreated = false;
+  let staffFolderCreated = false;
+  let denyStaffFolder = false;
   global.fetch = async (input, options = {}) => {
     const url = String(input);
     if (url.startsWith(baseUrl)) return originalFolderFetch(input, options);
     if (url.startsWith("https://graph.microsoft.com/v1.0/")) {
-      sharePointRequests.push(url);
-      if (url.includes("/items/org-share-root?$select=id,name,folder")) {
-        return new Response(JSON.stringify({ error: { message: "Access denied" } }), { status: 403 });
+      graphRequests.push(url);
+      assert.equal(new Headers(options.headers).get("Authorization"), `Bearer ${graphAccessToken}`);
+      if (url.endsWith("/me/drive?$select=id")) {
+        return new Response(JSON.stringify({ id: "org-proof-drive" }), { status: 200 });
       }
-      if (url.includes("/items/resolved-share-root?$select=id,name,folder")) {
-        return new Response(JSON.stringify({ error: { message: "Access denied" } }), { status: 403 });
+      if (url.endsWith("/me/drive/root?$select=id,name,folder")) {
+        return new Response(JSON.stringify({ id: "org-proof-root", name: "root", folder: {} }), { status: 200 });
       }
-      if (url.includes("/shares/")) {
-        shareLinkLookupPaths.push(url);
-        const isRedemptionRequest = !url.includes("/driveItem");
-        if (isRedemptionRequest) sharingLinkPreferHeader = new Headers(options.headers).get("Prefer");
-        if (denySharingLink) {
-          return new Response(JSON.stringify({
-            error: { code: "accessDenied", message: "Access denied" }
-          }), { status: 403, headers: { "request-id": "test-share-request-id" } });
-        }
-        if (isRedemptionRequest) {
-          return new Response(JSON.stringify({ id: "shared-item" }), { status: 200 });
-        }
-        return new Response(JSON.stringify({
-          id: "resolved-share-root",
-          name: "Test folder",
-          folder: {},
-          parentReference: { driveId: "org-share-drive" }
-        }), { status: 200 });
+      if (url.includes("/items/org-proof-root:/Client%20Proof%20of%20Visitation?")) {
+        return proofRootCreated
+          ? new Response(JSON.stringify({ id: "org-proof-root-folder", name: "Client Proof of Visitation", folder: {} }), { status: 200 })
+          : new Response(JSON.stringify({ error: { message: "Not found" } }), { status: 404 });
       }
-      if (url.includes("/items/resolved-share-root:/General?")) {
-        if (denyGeneralFolder) {
+      if (url.includes("/items/org-proof-root-folder:/Organization%20Reader?")) {
+        if (denyStaffFolder) {
           return new Response(JSON.stringify({ error: { message: "Access denied" } }), { status: 403 });
         }
-        return new Response(JSON.stringify({ id: "org-general-folder", name: "General", folder: {} }), { status: 200 });
+        return staffFolderCreated
+          ? new Response(JSON.stringify({ id: "org-proof-staff-folder", name: "Organization Reader", folder: {} }), { status: 200 })
+          : new Response(JSON.stringify({ error: { message: "Not found" } }), { status: 404 });
       }
-      if (url.includes("/items/org-general-folder:/Organization%20Reader?")) {
-        return new Response(JSON.stringify({ id: "org-reader-folder", name: "Organization Reader", folder: {} }), { status: 200 });
+      if (url.endsWith("/children") && options.method === "POST") {
+        const newFolder = JSON.parse(options.body);
+        if (newFolder.name === "Client Proof of Visitation") {
+          proofRootCreated = true;
+          return new Response(JSON.stringify({
+            id: "org-proof-root-folder", name: newFolder.name, folder: {}
+          }), { status: 201 });
+        }
+        assert.equal(newFolder.name, "Organization Reader");
+        staffFolderCreated = true;
+        return new Response(JSON.stringify({
+          id: "org-proof-staff-folder", name: newFolder.name, folder: {}
+        }), { status: 201 });
       }
       if (url.endsWith("/createUploadSession")) {
-        const match = url.match(/\/items\/org-reader-folder:\/([^:]+):\/createUploadSession$/);
+        const match = url.match(/\/items\/org-proof-staff-folder:\/([^:]+):\/createUploadSession$/);
         assert.ok(match, `Unexpected visitation upload path: ${url}`);
         uploadedVisitationFileName = decodeURIComponent(match[1]);
         return new Response(JSON.stringify({
@@ -1578,17 +1630,17 @@ test("organization assignments scope receipts and visitations and tag new receip
           expirationDateTime: new Date(Date.now() + 3600000).toISOString()
         }), { status: 200 });
       }
-      if (url.includes("/items/org-reader-uploaded-file?$select=id,name,size,parentReference")) {
+      if (url.includes("/items/org-proof-uploaded-file?$select=id,name,size,parentReference")) {
         return new Response(JSON.stringify({
-          id: "org-reader-uploaded-file",
+          id: "org-proof-uploaded-file",
           name: uploadedVisitationFileName,
           size: 3,
-          parentReference: { driveId: "org-share-drive", id: "org-reader-folder" }
+          parentReference: { driveId: "org-proof-drive", id: "org-proof-staff-folder" }
         }), { status: 200 });
       }
     }
     if (url === visitationSessionUrl && options.method === "PUT") {
-      return new Response(JSON.stringify({ id: "org-reader-uploaded-file" }), { status: 201 });
+      return new Response(JSON.stringify({ id: "org-proof-uploaded-file" }), { status: 201 });
     }
     if (url === visitationSessionUrl && options.method === "DELETE") return new Response(null, { status: 204 });
     throw new Error(`Unexpected request during visitation upload-session test: ${url}`);
@@ -1599,12 +1651,11 @@ test("organization assignments scope receipts and visitations and tag new receip
       type: "image/jpeg",
       size: 3
     }, readerCookie));
-    assert.equal(sharingLinkPreferHeader, "redeemSharingLink");
-    assert.ok(sharePointRequests.some((url) => url.includes("/shares/")));
-    assert.ok(shareLinkLookupPaths.some((url) => /\/shares\/[^/]+$/.test(url)));
-    assert.ok(shareLinkLookupPaths.some((url) => url.includes("/driveItem?")));
-    assert.ok(sharePointRequests.some((url) => url.includes("/items/resolved-share-root:/General?")));
-    assert.ok(!sharePointRequests.some((url) => url.includes("Head%20Office")));
+    assert.ok(graphRequests.some((url) => url.includes("/me/drive?$select=id")));
+    assert.ok(graphRequests.some((url) => url.includes("/items/org-proof-root:/Client%20Proof%20of%20Visitation?")));
+    assert.ok(graphRequests.some((url) => url.includes("/items/org-proof-root-folder:/Organization%20Reader?")));
+    assert.ok(graphRequests.every((url) => !url.includes("/shares/")));
+    assert.ok(!graphRequests.some((url) => url.includes("Head%20Office")));
     const cancelUpload = await fetch(`${baseUrl}/api/visitations/image-upload-sessions`, {
       method: "DELETE",
       headers: { "content-type": "application/json", cookie: readerCookie },
@@ -1643,48 +1694,21 @@ test("organization assignments scope receipts and visitations and tag new receip
     assert.ok(savedVisitations.visitations.some((visitation) =>
       visitation.attachments.some((attachment) => attachment.name === "proof.jpg")
     ));
-    denyGeneralFolder = true;
+    denyStaffFolder = true;
     const deniedUploadSession = await post("/api/visitations/image-upload-sessions", {
       name: "proof.jpg",
       type: "image/jpeg",
       size: 3
     }, readerCookie);
     assert.equal(deniedUploadSession.status, 403, await deniedUploadSession.clone().text());
-    assert.match((await deniedUploadSession.json()).error, /SharePoint folder "General" \(HTTP 403\): Access denied/);
-    denyGeneralFolder = false;
-    denySharingLink = true;
-    const deniedShareResolution = await post("/api/visitations/image-upload-sessions", {
-      name: "proof.jpg",
-      type: "image/jpeg",
-      size: 3
-    }, readerCookie);
-    assert.equal(deniedShareResolution.status, 403);
-    const shareResolutionError = (await deniedShareResolution.json()).error;
-    assert.match(shareResolutionError, /Graph code accessDenied/);
-    assert.match(shareResolutionError, /request ID test-share-request-id/);
-    assert.match(shareResolutionError, /Entra app ID visitation-test-client/);
-    assert.match(shareResolutionError, /Graph scopes User\.Read Files\.ReadWrite/);
+    assert.match((await deniedUploadSession.json()).error, /OneDrive folder "Organization Reader" \(HTTP 403\): Access denied/);
   } finally {
     global.fetch = originalFolderFetch;
     await server.database.prepare(`
       UPDATE client_visitation_settings
-      SET share_url = ?, drive_id = ?, folder_id = ?, folder_name = ?
+      SET storage_account_email = ?
       WHERE id = 1
-    `).run(
-      previousSettings.share_url,
-      previousSettings.drive_id,
-      previousSettings.folder_id,
-      previousSettings.folder_name
-    );
-    if (previousReaderConnection) {
-      await server.database.prepare(`
-        UPDATE client_visitation_user_connections SET account_email = ? WHERE user_id = ?
-      `).run(previousReaderConnection.account_email, readerId);
-    } else {
-      await server.database.prepare(
-        "DELETE FROM client_visitation_user_connections WHERE user_id = ?"
-      ).run(readerId);
-    }
+    `).run(previousSettings.storage_account_email);
     await server.database.prepare(
       "DELETE FROM client_visitation_microsoft_accounts WHERE account_email = ?"
     ).run(uploadAccount);

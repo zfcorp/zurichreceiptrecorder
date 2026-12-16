@@ -18,9 +18,6 @@ const oneDriveStatus = document.querySelector("#onedrive-status");
 const oneDriveConnectButton = document.querySelector("#onedrive-connect-button");
 const visitationForm = document.querySelector("#visitation-form");
 const visitationImageInput = document.querySelector("#visitation-images");
-const profileVisitationAccount = document.querySelector("#profile-visitation-account");
-const profileVisitationStatus = document.querySelector("#profile-visitation-status");
-const profileVisitationConnectButton = document.querySelector("#profile-visitation-connect-button");
 const visitationList = document.querySelector("#visitation-list");
 const visitationCountOutput = document.querySelector("#visitation-count");
 const visitationImageCountOutput = document.querySelector("#visitation-image-count");
@@ -98,7 +95,6 @@ function setAuthenticated(user) {
   document.querySelector("#account-profile-menu").hidden = true;
   document.querySelector("#account-profile-name").textContent = user?.displayName || "";
   document.querySelector("#account-profile-group").textContent = user?.groupName || "";
-  profileVisitationAccount.hidden = !userHas("visitations:create");
   document.querySelector(".dashboard").hidden = !user;
   const hasAdministration = user && [
     "users:manage", "groups:manage", "fields:manage", "particulars:manage", "visitations:settings_manage"
@@ -117,7 +113,6 @@ function setAuthenticated(user) {
   if (!hasVisitationAccess && appState.module === "visitation") appState.module = "receipts";
   showWorkspaceView();
   if (userHas("users:manage")) loadOneDriveStatus();
-  if (hasVisitationAccess) loadVisitationStatus();
   if (!user) {
     receiptList.replaceChildren();
     countOutput.textContent = "—";
@@ -167,28 +162,6 @@ async function loadOneDriveStatus() {
   }
 }
 oneDriveConnectButton.addEventListener("click", () => { window.location.href = "/api/onedrive/connect"; });
-
-async function loadVisitationStatus() {
-  try {
-    const status = await api("/api/visitation/status");
-    if (!status.configured) {
-      profileVisitationStatus.textContent = "Setup required: Microsoft credentials are not configured on the server.";
-      profileVisitationConnectButton.disabled = true;
-      return;
-    }
-    profileVisitationStatus.textContent = status.connected
-      ? `Linked to ${status.accountEmail || "your corporate Microsoft account"}.`
-      : "Not linked. Use your @zurichfinance.com.ph corporate account to upload proof images.";
-    profileVisitationConnectButton.textContent = status.connected ? "Switch corporate account" : "Link corporate account";
-    profileVisitationConnectButton.disabled = false;
-  } catch (error) {
-    profileVisitationStatus.textContent = `Could not check corporate account: ${error.message}`;
-    profileVisitationConnectButton.disabled = true;
-  }
-}
-profileVisitationConnectButton.addEventListener("click", () => {
-  window.location.href = "/api/visitation/connect";
-});
 
 document.querySelectorAll(".module-tab").forEach((tab) => {
   tab.addEventListener("click", async () => {
@@ -668,7 +641,7 @@ function renderVisitations(visitations) {
 }
 
 async function deleteVisitation(visit) {
-  if (!window.confirm("Delete this proof upload? Its SharePoint images will also be deleted.")) return;
+  if (!window.confirm("Delete this proof upload? Its OneDrive images will also be deleted.")) return;
   try {
     await api(`/api/visitations/${visit.id}`, { method: "DELETE" });
     await loadVisitations();
@@ -708,10 +681,10 @@ async function uploadVisitationImageFile(file, onProgress) {
       });
       const isLastChunk = end === file.size;
       if (isLastChunk && (!result.complete || !result.fileId)) {
-        throw new Error("SharePoint did not finish saving the image. Please try again.");
+        throw new Error("OneDrive did not finish saving the image. Please try again.");
       }
       if (!isLastChunk && result.complete) {
-        throw new Error("SharePoint finished the image upload unexpectedly. Please try again.");
+        throw new Error("OneDrive finished the image upload unexpectedly. Please try again.");
       }
       if (isLastChunk) fileId = result.fileId;
       onProgress(Math.round(end / file.size * 100));
@@ -778,7 +751,7 @@ visitationForm.addEventListener("submit", async (event) => {
 });
 
 async function loadVisitationData() {
-  await Promise.all([loadVisitationStatus(), loadVisitations()]);
+  await loadVisitations();
 }
 
 document.querySelector("#visitation-refresh-button").addEventListener("click", () => loadVisitationData());
@@ -1045,29 +1018,40 @@ document.querySelectorAll("[data-admin-open]").forEach((button) => {
 });
 
 async function loadAdminVisitationSettings() {
+  const statusElement = document.querySelector("#visitation-folder-status");
+  const connectButton = document.querySelector("#visitation-storage-connect-button");
+  const disconnectButton = document.querySelector("#visitation-storage-disconnect-button");
   try {
     const settings = await api("/api/admin/visitations/settings");
-    document.querySelector("#visitation-share-url").value = settings.shareUrl || "";
-    document.querySelector("#visitation-folder-status").textContent = settings.folderName
-      ? `Resolved SharePoint folder: ${settings.folderName}`
-      : settings.shareUrl ? "Link saved. A connected staff account will resolve the folder on first upload." : "";
+    if (!settings.configured) {
+      showMessage(statusElement, "Setup required: Microsoft credentials are not configured on the server.");
+      connectButton.disabled = true;
+      disconnectButton.hidden = true;
+      return;
+    }
+    connectButton.disabled = false;
+    connectButton.textContent = settings.connected ? "Switch proof OneDrive" : "Connect proof OneDrive";
+    disconnectButton.hidden = !settings.connected;
+    showMessage(statusElement, settings.connected
+      ? `Connected to ${settings.storageAccountEmail}. New proof images will use this separate OneDrive account.`
+      : "Not connected. Connect the dedicated OneDrive account for client-visitation proofs.");
   } catch (error) {
-    showMessage(document.querySelector("#visitation-folder-status"), error.message, true);
+    connectButton.disabled = true;
+    disconnectButton.hidden = true;
+    showMessage(statusElement, error.message, true);
   }
 }
 
-document.querySelector("#visitation-settings-form").addEventListener("submit", async (event) => {
-  event.preventDefault();
-  const button = document.querySelector("#visitation-settings-submit");
+document.querySelector("#visitation-storage-connect-button").addEventListener("click", () => {
+  window.location.href = "/api/admin/visitations/connect";
+});
+document.querySelector("#visitation-storage-disconnect-button").addEventListener("click", async (event) => {
+  if (!window.confirm("Disconnect the dedicated proof OneDrive? Existing proofs remain available, but new uploads will stop until another account is connected.")) return;
+  const button = event.currentTarget;
   button.disabled = true;
-  showMessage(document.querySelector("#visitation-folder-status"), "");
   try {
-    await api("/api/admin/visitations/settings", {
-      method: "PUT",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ shareUrl: document.querySelector("#visitation-share-url").value })
-    });
-    showMessage(document.querySelector("#visitation-folder-status"), "SharePoint link saved. A linked staff account will resolve it on first upload.");
+    await api("/api/admin/visitations/storage-connection", { method: "DELETE" });
+    await loadAdminVisitationSettings();
   } catch (error) {
     showMessage(document.querySelector("#visitation-folder-status"), error.message, true);
   } finally {

@@ -153,6 +153,7 @@ CREATE TABLE IF NOT EXISTS public.client_visitation_settings (
   drive_id TEXT NOT NULL DEFAULT '',
   folder_id TEXT NOT NULL DEFAULT '',
   folder_name TEXT NOT NULL DEFAULT '',
+  storage_account_email TEXT NOT NULL DEFAULT '',
   updated_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP
 );
 

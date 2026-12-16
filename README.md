@@ -44,13 +44,12 @@ On a phone, open the deployed HTTPS address in the browser and use its **Add to 
 
 ## Proof of Client Visitation module
 
-The second standalone module uploads client visitation proof images to the configured SharePoint folder. Staff select 1–10 images; the app records the submission date automatically, and SharePoint records each file's modified date. Images are saved under `General/<staff member>`; organization assignments determine which proofs users can view in the app.
+The second standalone module uploads client visitation proof images to a dedicated OneDrive account, separate from the account used for receipt attachments. Staff select 1–10 images; the app records the submission date automatically. New images are saved under `Client Proof of Visitation/<staff member>`; organization assignments determine which proofs users can view in the app. Existing SharePoint proof records remain in their current location and continue using their original connected Microsoft accounts.
 
-1. Add these delegated Microsoft Graph permissions to the app registration: **User.Read**, **Files.ReadWrite**, and **offline_access**. Do not request **Files.ReadWrite.All** for this module; that tenant-wide permission triggers an administrator-consent screen for normal staff accounts.
-2. Add the redirect URI `http://localhost:3000/api/visitation/microsoft/callback` for local testing. Add your production origin as `https://YOUR_APP_HOST/api/visitation/microsoft/callback`.
-3. Set `MICROSOFT_CLIENT_ID` and `MICROSOFT_CLIENT_SECRET` on the server.
-4. In the admin **Client visitation** module, paste the SharePoint folder link. For example, use the link to the `ProofofClientVisitation9` folder.
-5. Staff with **Create client visitation proofs** permission open the profile menu to link or switch their `@zurichfinance.com.ph` corporate Microsoft account, then upload 1–10 proof images in the module. The app stores the uploader and submission date; image contents remain in SharePoint.
+1. Use the same Entra app registration as the receipt OneDrive integration, with Microsoft Graph **Delegated** permissions **User.Read** and **Files.ReadWrite**. The app requests **offline_access**. Do not request `Files.ReadWrite.All`.
+2. Set `MICROSOFT_CLIENT_ID` and `MICROSOFT_CLIENT_SECRET` on the server. The existing `/api/onedrive/callback` redirect URI is reused; no additional redirect URI is required.
+3. In the admin **Client visitation** module, connect a dedicated corporate OneDrive account that is different from the receipt attachment account. The app creates the proof folder on first upload.
+4. Staff with **Create client visitation proofs** permission can upload without linking their own Microsoft accounts. The app stores the uploader and submission date; organization assignments continue to scope which proofs users can view.
 
 ## Default user groups
 
