@@ -50,7 +50,7 @@ The second standalone module uploads client visitation proof images to the confi
 2. Add the redirect URI `http://localhost:3000/api/visitation/microsoft/callback` for local testing. Add your production origin as `https://YOUR_APP_HOST/api/visitation/microsoft/callback`.
 3. Set `MICROSOFT_CLIENT_ID` and `MICROSOFT_CLIENT_SECRET` on the server.
 4. In the admin **Client visitation** module, paste the SharePoint folder link. For example, use the link to the `ProofofClientVisitation9` folder.
-5. Staff with **Create client visitation proofs** permission open the module, link their `@zurichfinance.com.ph` corporate Microsoft account, and upload 1–10 proof images. The app stores the uploader and submission date; image contents remain in SharePoint.
+5. Staff with **Create client visitation proofs** permission open the profile menu to link or switch their `@zurichfinance.com.ph` corporate Microsoft account, then upload 1–10 proof images in the module. The app stores the uploader and submission date; image contents remain in SharePoint.
 
 ## Default user groups
 

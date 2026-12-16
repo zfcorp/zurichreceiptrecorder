@@ -53,6 +53,16 @@ button:focus-visible, input:focus-visible, textarea:focus-visible, select:focus-
 .account-button { display: inline-flex; gap: 9px; align-items: center; border: 1px solid #dce7e1; background: #fff; border-radius: 9px; padding: 10px 14px; color: var(--teal); font-size: 13px; font-weight: 600; transition: background .2s, border-color .2s; }
 .account-button:hover { background: #f4f8f5; border-color: #b8cec4; }
 .account-button svg { width: 17px; height: 17px; }
+.account-control { position: relative; }
+.account-profile-menu { position: absolute; top: calc(100% + 10px); right: 0; z-index: 8; width: min(310px, calc(100vw - 32px)); padding: 16px; border: 1px solid #e0e9e3; border-radius: 14px; background: #fff; box-shadow: var(--shadow-md); }
+.account-profile-menu[hidden], .profile-visitation-account[hidden] { display: none; }
+.account-profile-details strong, .account-profile-details span { display: block; overflow-wrap: anywhere; }
+.account-profile-details strong { color: var(--ink); font-size: 13px; }
+.account-profile-details span { margin-top: 3px; color: var(--muted); font-size: 11px; }
+.profile-visitation-account { margin-top: 14px; padding-top: 12px; border-top: 1px solid var(--line); }
+.profile-visitation-account .eyebrow { margin-bottom: 5px; }
+.profile-visitation-account .primary-button { width: 100%; margin-top: 10px; }
+.account-signout-button { width: 100%; margin-top: 14px; }
 
 .page-shell { width: min(1220px, calc(100% - 44px)); margin: 0 auto; }
 .workspace-frame { display: grid; grid-template-columns: 238px minmax(0, 1fr); gap: 26px; align-items: start; }
@@ -135,9 +145,7 @@ h1, h2 { font-family: Manrope, "Segoe UI", sans-serif; }
 .visitation-module { display: grid; grid-template-columns: minmax(320px, .82fr) minmax(0, 1.42fr); gap: 24px; align-items: start; }
 .visitation-module[hidden], .module-tab[hidden] { display: none; }
 #receipt-module[hidden] { display: none; }
-.visitation-connection { margin-bottom: 18px; padding: 14px; border: 1px solid #e5eee9; border-radius: 14px; background: var(--surface-2); }
 .visitation-connection-status { margin: 5px 0 0; color: #27483d; font-size: 12px; font-weight: 600; }
-.visitation-connection .primary-button { margin-top: 11px; }
 .visitation-help { margin: 7px 0 0; color: #8a9992; font-size: 10px; line-height: 1.5; }
 .visitation-upload-summary { min-height: 14px; margin: 8px 0 0; color: #3f785d; font-size: 11px; }
 .visitation-list { display: grid; gap: 12px; max-height: 520px; overflow-y: auto; padding-right: 4px; }

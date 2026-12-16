@@ -18,8 +18,9 @@ const oneDriveStatus = document.querySelector("#onedrive-status");
 const oneDriveConnectButton = document.querySelector("#onedrive-connect-button");
 const visitationForm = document.querySelector("#visitation-form");
 const visitationImageInput = document.querySelector("#visitation-images");
-const visitationConnectionStatus = document.querySelector("#visitation-connection-status");
-const visitationConnectionButton = document.querySelector("#visitation-connect-button");
+const profileVisitationAccount = document.querySelector("#profile-visitation-account");
+const profileVisitationStatus = document.querySelector("#profile-visitation-status");
+const profileVisitationConnectButton = document.querySelector("#profile-visitation-connect-button");
 const visitationList = document.querySelector("#visitation-list");
 const visitationCountOutput = document.querySelector("#visitation-count");
 const visitationImageCountOutput = document.querySelector("#visitation-image-count");
@@ -88,11 +89,16 @@ function setAuthenticated(user) {
   }
   body.classList.toggle("authenticated", Boolean(user));
   document.querySelector("#session-button-label").textContent = user
-    ? `${user.displayName} · Sign out`
+    ? user.displayName
     : "Sign in";
   document.querySelector("#account-button").title = user
-    ? `${user.displayName} · ${user.groupName} (click to sign out)`
+    ? `${user.displayName} · ${user.groupName} (open profile)`
     : "Sign in to Zurich Finance Corporation";
+  document.querySelector("#account-button").setAttribute("aria-expanded", "false");
+  document.querySelector("#account-profile-menu").hidden = true;
+  document.querySelector("#account-profile-name").textContent = user?.displayName || "";
+  document.querySelector("#account-profile-group").textContent = user?.groupName || "";
+  profileVisitationAccount.hidden = !userHas("visitations:create");
   document.querySelector(".dashboard").hidden = !user;
   const hasAdministration = user && [
     "users:manage", "groups:manage", "fields:manage", "particulars:manage", "visitations:settings_manage"
@@ -166,21 +172,21 @@ async function loadVisitationStatus() {
   try {
     const status = await api("/api/visitation/status");
     if (!status.configured) {
-      visitationConnectionStatus.textContent = "Setup required: Microsoft credentials are not configured on the server.";
-      visitationConnectionButton.disabled = true;
+      profileVisitationStatus.textContent = "Setup required: Microsoft credentials are not configured on the server.";
+      profileVisitationConnectButton.disabled = true;
       return;
     }
-    visitationConnectionStatus.textContent = status.connected
+    profileVisitationStatus.textContent = status.connected
       ? `Linked to ${status.accountEmail || "your corporate Microsoft account"}.`
       : "Not linked. Use your @zurichfinance.com.ph corporate account to upload proof images.";
-    visitationConnectionButton.textContent = status.connected ? "Switch corporate account" : "Link corporate account";
-    visitationConnectionButton.disabled = false;
+    profileVisitationConnectButton.textContent = status.connected ? "Switch corporate account" : "Link corporate account";
+    profileVisitationConnectButton.disabled = false;
   } catch (error) {
-    visitationConnectionStatus.textContent = `Could not check corporate account: ${error.message}`;
-    visitationConnectionButton.disabled = true;
+    profileVisitationStatus.textContent = `Could not check corporate account: ${error.message}`;
+    profileVisitationConnectButton.disabled = true;
   }
 }
-visitationConnectionButton.addEventListener("click", () => {
+profileVisitationConnectButton.addEventListener("click", () => {
   window.location.href = "/api/visitation/connect";
 });
 
@@ -819,8 +825,27 @@ async function signOut() {
 }
 
 document.querySelector("#account-button").addEventListener("click", () => {
-  if (appState.user) signOut();
-  else loginForm.elements.username.focus();
+  if (!appState.user) {
+    loginForm.elements.username.focus();
+    return;
+  }
+  const menu = document.querySelector("#account-profile-menu");
+  const isExpanded = document.querySelector("#account-button").getAttribute("aria-expanded") === "true";
+  menu.hidden = isExpanded;
+  document.querySelector("#account-button").setAttribute("aria-expanded", String(!isExpanded));
+});
+document.querySelector("#account-signout-button").addEventListener("click", signOut);
+document.addEventListener("click", (event) => {
+  if (!document.querySelector(".account-control").contains(event.target)) {
+    document.querySelector("#account-profile-menu").hidden = true;
+    document.querySelector("#account-button").setAttribute("aria-expanded", "false");
+  }
+});
+document.addEventListener("keydown", (event) => {
+  if (event.key === "Escape") {
+    document.querySelector("#account-profile-menu").hidden = true;
+    document.querySelector("#account-button").setAttribute("aria-expanded", "false");
+  }
 });
 
 function fillSelect(select, options, blankLabel) {

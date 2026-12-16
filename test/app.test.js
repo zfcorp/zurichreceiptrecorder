@@ -77,6 +77,9 @@ test("client visitation form collects proof images without requiring visit detai
   const response = await fetch(new URL("/index.html", baseUrl));
   const html = await response.text();
   assert.match(html, /id="visitation-images"[^>]*multiple required/);
+  assert.match(html, /id="profile-visitation-connect-button"/);
+  assert.doesNotMatch(html, /id="visitation-connection-status"/);
+  assert.doesNotMatch(html, /id="visitation-connect-button"/);
   for (const fieldId of [
     "visitation-date",
     "visitation-branch",

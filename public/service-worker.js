@@ -1,4 +1,4 @@
-const CACHE_NAME = "receipt-recorder-shell-v7";
+const CACHE_NAME = "receipt-recorder-shell-v8";
 const APP_SHELL = ["/", "/styles.css", "/app.js", "/manifest.webmanifest", "/icon.svg"];
 
 self.addEventListener("install", (event) => {

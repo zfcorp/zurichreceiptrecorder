@@ -17,10 +17,24 @@
         <img class="brand-logo" src="/icon.svg" alt="">
         <span>Zurich Finance Corporation<span class="brand-light"></span></span>
       </a>
-      <button class="account-button" id="account-button" type="button">
-        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3 5 6v5c0 4.5 3 8.1 7 10 4-1.9 7-5.5 7-10V6l-7-3Z" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round"/><path d="m9 12 2 2 4-4" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/></svg>
-        <span id="session-button-label">Sign in</span>
-      </button>
+      <div class="account-control">
+        <button class="account-button" id="account-button" type="button" aria-expanded="false" aria-controls="account-profile-menu">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3 5 6v5c0 4.5 3 8.1 7 10 4-1.9 7-5.5 7-10V6l-7-3Z" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round"/><path d="m9 12 2 2 4-4" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/></svg>
+          <span id="session-button-label">Sign in</span>
+        </button>
+        <section class="account-profile-menu" id="account-profile-menu" aria-label="Profile" hidden>
+          <div class="account-profile-details">
+            <strong id="account-profile-name"></strong>
+            <span id="account-profile-group"></span>
+          </div>
+          <section class="profile-visitation-account" id="profile-visitation-account" hidden>
+            <p class="eyebrow">CLIENT VISITATION</p>
+            <p id="profile-visitation-status" class="visitation-connection-status">Checking connection…</p>
+            <button class="primary-button compact-button" id="profile-visitation-connect-button" type="button">Link corporate account</button>
+          </section>
+          <button class="secondary-button account-signout-button" id="account-signout-button" type="button">Sign out</button>
+        </section>
+      </div>
     </header>
 
     <main class="page-shell">
@@ -187,11 +201,6 @@
               <svg viewBox="0 0 24 24"><path d="M8 21h8M12 17v4M6 3h12v7a6 6 0 0 1-12 0Z" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>
             </span>
           </div>
-          <section class="visitation-connection">
-            <p class="eyebrow">CORPORATE ACCOUNT</p>
-            <p id="visitation-connection-status" class="visitation-connection-status">Checking connection…</p>
-            <button class="primary-button compact-button" id="visitation-connect-button" type="button">Link corporate account</button>
-          </section>
           <form id="visitation-form">
             <label for="visitation-images">Proof images <span class="required">*</span></label>
             <input id="visitation-images" name="visitationImages" type="file" accept=".jpg,.jpeg,.png,.webp,.gif,.heic" multiple required>
