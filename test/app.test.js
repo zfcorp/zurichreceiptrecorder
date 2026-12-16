@@ -1521,7 +1521,9 @@ test("organization assignments scope receipts and visitations and tag new receip
   const sharePointRequests = [];
   const visitationSessionUrl = "https://contoso.up.1drv.com/org-visitation-session";
   let sharingLinkPreferHeader = null;
+  let uploadedVisitationFileName = null;
   let denyGeneralFolder = false;
+  let denySharingLink = false;
   global.fetch = async (input, options = {}) => {
     const url = String(input);
     if (url.startsWith(baseUrl)) return originalFolderFetch(input, options);
@@ -1535,6 +1537,11 @@ test("organization assignments scope receipts and visitations and tag new receip
       }
       if (url.includes("/shares/")) {
         sharingLinkPreferHeader = new Headers(options.headers).get("Prefer");
+        if (denySharingLink) {
+          return new Response(JSON.stringify({
+            error: { code: "accessDenied", message: "Access denied" }
+          }), { status: 403, headers: { "request-id": "test-share-request-id" } });
+        }
         return new Response(JSON.stringify({
           id: "resolved-share-root",
           name: "Test folder",
@@ -1552,11 +1559,25 @@ test("organization assignments scope receipts and visitations and tag new receip
         return new Response(JSON.stringify({ id: "org-reader-folder", name: "Organization Reader", folder: {} }), { status: 200 });
       }
       if (url.endsWith("/createUploadSession")) {
+        const match = url.match(/\/items\/org-reader-folder:\/([^:]+):\/createUploadSession$/);
+        assert.ok(match, `Unexpected visitation upload path: ${url}`);
+        uploadedVisitationFileName = decodeURIComponent(match[1]);
         return new Response(JSON.stringify({
           uploadUrl: visitationSessionUrl,
           expirationDateTime: new Date(Date.now() + 3600000).toISOString()
         }), { status: 200 });
       }
+      if (url.includes("/items/org-reader-uploaded-file?$select=id,name,size,parentReference")) {
+        return new Response(JSON.stringify({
+          id: "org-reader-uploaded-file",
+          name: uploadedVisitationFileName,
+          size: 3,
+          parentReference: { driveId: "org-share-drive", id: "org-reader-folder" }
+        }), { status: 200 });
+      }
+    }
+    if (url === visitationSessionUrl && options.method === "PUT") {
+      return new Response(JSON.stringify({ id: "org-reader-uploaded-file" }), { status: 201 });
     }
     if (url === visitationSessionUrl && options.method === "DELETE") return new Response(null, { status: 204 });
     throw new Error(`Unexpected request during visitation upload-session test: ${url}`);
@@ -1577,6 +1598,38 @@ test("organization assignments scope receipts and visitations and tag new receip
       body: JSON.stringify({ uploadToken: uploadSession.uploadToken })
     });
     assert.equal(cancelUpload.status, 200);
+    const imageUploadSession = await json(await post("/api/visitations/image-upload-sessions", {
+      name: "proof.jpg",
+      type: "image/jpeg",
+      size: 3
+    }, readerCookie));
+    const imageBytes = Buffer.from([0xff, 0xd8, 0xff]);
+    const uploadedChunk = await fetch(`${baseUrl}/api/visitations/image-upload-chunks`, {
+      method: "PUT",
+      headers: {
+        cookie: readerCookie,
+        "content-type": "application/octet-stream",
+        "x-visitation-upload-token": imageUploadSession.uploadToken,
+        "content-range": `bytes 0-${imageBytes.length - 1}/${imageBytes.length}`
+      },
+      body: imageBytes
+    });
+    assert.equal(uploadedChunk.status, 200, await uploadedChunk.clone().text());
+    const uploadedImage = await json(uploadedChunk);
+    assert.equal(uploadedImage.complete, true);
+    const visitationSave = await post("/api/visitations", {
+      attachments: [{
+        uploadToken: imageUploadSession.uploadToken,
+        fileId: uploadedImage.fileId
+      }]
+    }, readerCookie);
+    assert.equal(visitationSave.status, 201, await visitationSave.clone().text());
+    const savedVisitations = await json(await fetch(`${baseUrl}/api/visitations`, {
+      headers: { cookie: readerCookie }
+    }));
+    assert.ok(savedVisitations.visitations.some((visitation) =>
+      visitation.attachments.some((attachment) => attachment.name === "proof.jpg")
+    ));
     denyGeneralFolder = true;
     const deniedUploadSession = await post("/api/visitations/image-upload-sessions", {
       name: "proof.jpg",
@@ -1585,6 +1638,17 @@ test("organization assignments scope receipts and visitations and tag new receip
     }, readerCookie);
     assert.equal(deniedUploadSession.status, 403, await deniedUploadSession.clone().text());
     assert.match((await deniedUploadSession.json()).error, /SharePoint folder "General" \(HTTP 403\): Access denied/);
+    denyGeneralFolder = false;
+    denySharingLink = true;
+    const deniedShareResolution = await post("/api/visitations/image-upload-sessions", {
+      name: "proof.jpg",
+      type: "image/jpeg",
+      size: 3
+    }, readerCookie);
+    assert.equal(deniedShareResolution.status, 403);
+    const shareResolutionError = (await deniedShareResolution.json()).error;
+    assert.match(shareResolutionError, /Graph code accessDenied/);
+    assert.match(shareResolutionError, /request ID test-share-request-id/);
   } finally {
     global.fetch = originalFolderFetch;
     await server.database.prepare(`

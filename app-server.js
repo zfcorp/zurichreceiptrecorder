@@ -884,8 +884,12 @@ async function resolveVisitationFolder(userId = null, accountEmail = null, { ver
   const item = await response.json().catch(() => ({}));
   if (!response.ok || !item.folder || typeof item.id !== "string" ||
       typeof item.parentReference?.driveId !== "string") {
+    const graphDetails = [
+      item.error?.code ? `Graph code ${item.error.code}` : "",
+      response.headers.get("request-id") ? `request ID ${response.headers.get("request-id")}` : ""
+    ].filter(Boolean);
     throw imageInputError(
-      `Could not resolve the configured SharePoint folder (HTTP ${response.status}): ${item.error?.message || "Microsoft did not return a valid folder."}`,
+      `Could not resolve the configured SharePoint folder (HTTP ${response.status}${graphDetails.length ? `; ${graphDetails.join("; ")}` : ""}): ${item.error?.message || "Microsoft did not return a valid folder."}`,
       response.status === 403 ? 403 : response.status === 404 ? 404 : 502
     );
   }
