@@ -21,6 +21,7 @@ const visitationImageInput = document.querySelector("#visitation-images");
 const visitationFilterForm = document.querySelector("#visitation-filter-form");
 const visitationAreaFilter = document.querySelector("#visitation-filter-area");
 const visitationBranchFilter = document.querySelector("#visitation-filter-branch");
+const visitationFilterMessage = document.querySelector("#visitation-filter-message");
 const visitationList = document.querySelector("#visitation-list");
 const visitationCountOutput = document.querySelector("#visitation-count");
 const visitationImageCountOutput = document.querySelector("#visitation-image-count");
@@ -569,6 +570,7 @@ document.querySelector("#receipt-cancel-edit").addEventListener("click", () => {
 });
 
 async function loadVisitations() {
+  showMessage(visitationFilterMessage, "");
   try {
     visitationList.replaceChildren(makeElement("div", "loading-state", "Loading visit proofs…"));
     const params = new URLSearchParams();
@@ -579,10 +581,13 @@ async function loadVisitations() {
     const { visitations, filters } = await api(`/api/visitations${query}`);
     renderVisitationFilterOptions(filters);
     renderVisitations(visitations);
+    return true;
   } catch (error) {
     visitationList.replaceChildren(makeElement("div", "empty-state", error.message));
     visitationCountOutput.textContent = "—";
     visitationImageCountOutput.textContent = "—";
+    showMessage(visitationFilterMessage, error.message, true);
+    return false;
   }
 }
 
@@ -819,14 +824,21 @@ async function loadVisitationData() {
 
 document.querySelector("#visitation-refresh-button").addEventListener("click", () => loadVisitationData());
 visitationAreaFilter.addEventListener("change", updateVisitationBranchOptions);
-visitationFilterForm.addEventListener("submit", (event) => {
+visitationFilterForm.addEventListener("submit", async (event) => {
   event.preventDefault();
-  loadVisitations();
+  const loaded = await loadVisitations();
+  if (loaded && !document.querySelector("#visitation-list .empty-state")) {
+    showMessage(
+      visitationFilterMessage,
+      `${visitationCountOutput.textContent} matching proof upload(s) previewed below.`
+    );
+  }
 });
-document.querySelector("#visitation-filter-clear").addEventListener("click", () => {
+document.querySelector("#visitation-filter-clear").addEventListener("click", async () => {
   visitationFilterForm.reset();
   updateVisitationBranchOptions();
-  loadVisitations();
+  const loaded = await loadVisitations();
+  if (loaded) showMessage(visitationFilterMessage, "Filters cleared.");
 });
 
 loginForm.addEventListener("submit", async (event) => {

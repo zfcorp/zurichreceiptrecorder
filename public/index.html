@@ -242,9 +242,10 @@
             </div>
             <div class="visitation-filter-actions">
               <button class="secondary-button" id="visitation-filter-clear" type="button">Clear filters</button>
-              <button class="primary-button compact-button" type="submit">Apply filters</button>
+              <button class="secondary-button" id="visitation-filter-preview" type="submit">Preview matching proofs</button>
             </div>
           </form>
+          <p class="form-message" id="visitation-filter-message" role="status" aria-live="polite"></p>
           <div class="summary-strip visitation-summary">
             <div><span class="summary-label">Matching uploads</span><strong id="visitation-count">—</strong></div>
             <div><span class="summary-label">Proof images</span><strong id="visitation-image-count">—</strong></div>

@@ -96,6 +96,7 @@ test("homepage redirects to the static app shell", async () => {
   assert.match(html, /id="visitation-filter-branch"/);
   assert.match(html, /id="visitation-filter-from"/);
   assert.match(html, /id="visitation-filter-to"/);
+  assert.match(html, /id="visitation-filter-preview"/);
   assert.match(html, /data-admin-open="organization"/);
   assert.match(html, /id="organization-assignment-form"/);
 });
