@@ -1492,6 +1492,98 @@ test("organization assignments scope receipts and visitations and tag new receip
     ).run(visitationAccount);
   }
 
+  const previousSettings = await server.database.prepare(`
+    SELECT share_url, drive_id, folder_id, folder_name
+    FROM client_visitation_settings WHERE id = 1
+  `).get();
+  const previousReaderConnection = await server.database.prepare(`
+    SELECT account_email FROM client_visitation_user_connections WHERE user_id = ?
+  `).get(readerId);
+  const uploadAccount = "orgreader-upload@zurichfinance.com.ph";
+  await server.database.prepare(`
+    UPDATE client_visitation_settings
+    SET share_url = 'https://zurichfinancecorp.sharepoint.com/test',
+      drive_id = 'org-share-drive', folder_id = 'org-share-root', folder_name = 'Test folder'
+    WHERE id = 1
+  `).run();
+  await server.database.prepare(`
+    INSERT INTO client_visitation_user_connections (user_id, account_email)
+    VALUES (?, ?)
+    ON CONFLICT (user_id) DO UPDATE SET account_email = excluded.account_email
+  `).run(readerId, uploadAccount);
+  await server.database.prepare(`
+    INSERT INTO client_visitation_microsoft_accounts (
+      account_email, access_token, refresh_token, expires_at
+    )
+    VALUES (?, 'org-upload-access', 'org-upload-refresh', ?)
+  `).run(uploadAccount, Date.now() + 3600000);
+  const originalFolderFetch = global.fetch;
+  const sharePointRequests = [];
+  const visitationSessionUrl = "https://contoso.up.1drv.com/org-visitation-session";
+  global.fetch = async (input, options = {}) => {
+    const url = String(input);
+    if (url.startsWith(baseUrl)) return originalFolderFetch(input, options);
+    if (url.startsWith("https://graph.microsoft.com/v1.0/")) {
+      sharePointRequests.push(url);
+      if (url.includes("/items/org-share-root?$select=id,name,folder")) {
+        return new Response(JSON.stringify({ id: "org-share-root", name: "Test folder", folder: {} }), { status: 200 });
+      }
+      if (url.includes("/items/org-share-root:/General?")) {
+        return new Response(JSON.stringify({ id: "org-general-folder", name: "General", folder: {} }), { status: 200 });
+      }
+      if (url.includes("/items/org-general-folder:/Organization%20Reader?")) {
+        return new Response(JSON.stringify({ id: "org-reader-folder", name: "Organization Reader", folder: {} }), { status: 200 });
+      }
+      if (url.endsWith("/createUploadSession")) {
+        return new Response(JSON.stringify({
+          uploadUrl: visitationSessionUrl,
+          expirationDateTime: new Date(Date.now() + 3600000).toISOString()
+        }), { status: 200 });
+      }
+    }
+    if (url === visitationSessionUrl && options.method === "DELETE") return new Response(null, { status: 204 });
+    throw new Error(`Unexpected request during visitation upload-session test: ${url}`);
+  };
+  try {
+    const uploadSession = await json(await post("/api/visitations/image-upload-sessions", {
+      name: "proof.jpg",
+      type: "image/jpeg",
+      size: 3
+    }, readerCookie));
+    assert.ok(sharePointRequests.some((url) => url.includes("/items/org-share-root:/General?")));
+    assert.ok(!sharePointRequests.some((url) => url.includes("Head%20Office")));
+    const cancelUpload = await fetch(`${baseUrl}/api/visitations/image-upload-sessions`, {
+      method: "DELETE",
+      headers: { "content-type": "application/json", cookie: readerCookie },
+      body: JSON.stringify({ uploadToken: uploadSession.uploadToken })
+    });
+    assert.equal(cancelUpload.status, 200);
+  } finally {
+    global.fetch = originalFolderFetch;
+    await server.database.prepare(`
+      UPDATE client_visitation_settings
+      SET share_url = ?, drive_id = ?, folder_id = ?, folder_name = ?
+      WHERE id = 1
+    `).run(
+      previousSettings.share_url,
+      previousSettings.drive_id,
+      previousSettings.folder_id,
+      previousSettings.folder_name
+    );
+    if (previousReaderConnection) {
+      await server.database.prepare(`
+        UPDATE client_visitation_user_connections SET account_email = ? WHERE user_id = ?
+      `).run(previousReaderConnection.account_email, readerId);
+    } else {
+      await server.database.prepare(
+        "DELETE FROM client_visitation_user_connections WHERE user_id = ?"
+      ).run(readerId);
+    }
+    await server.database.prepare(
+      "DELETE FROM client_visitation_microsoft_accounts WHERE account_email = ?"
+    ).run(uploadAccount);
+  }
+
   await assignOrganizationUnits(readerId, [branchNorthOneId], branchNorthOneId);
   const branchReceiptList = await json(await fetch(`${baseUrl}/api/receipts`, {
     headers: { cookie: readerCookie }

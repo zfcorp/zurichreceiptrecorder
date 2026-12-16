@@ -929,40 +929,20 @@ async function ensureDriveFolder(driveId, parentId, name, userId = null, account
   return folder.id;
 }
 
-async function getOrganizationUnitPath(organizationUnitId) {
-  const rows = await database.prepare(`
-    WITH RECURSIVE organization_path(id, name, unit_type, parent_id, depth) AS (
-      SELECT id, name, unit_type, parent_id, 0
-      FROM organization_units
-      WHERE id = ?
-      UNION ALL
-      SELECT parent.id, parent.name, parent.unit_type, parent.parent_id, organization_path.depth + 1
-      FROM organization_units parent
-      JOIN organization_path ON parent.id = organization_path.parent_id
-    )
-    SELECT name FROM organization_path ORDER BY depth DESC
-  `).all(organizationUnitId);
-  if (!rows.length) throw new Error("The assigned organization unit could not be found.");
-  return rows.map((row) => row.name);
-}
-
-async function ensureVisitationUserFolder(displayName, organizationPath, userId = null, accountEmail = null) {
+async function ensureVisitationUserFolder(displayName, branchName, userId = null, accountEmail = null) {
   const settings = await resolveVisitationFolder(userId, accountEmail);
-  const organizationFolderNames = organizationPath.map((name) => sharePointFolderName(name, "General"));
+  const branchFolderName = sharePointFolderName(branchName, "General");
   const userFolderName = sharePointFolderName(displayName, "Staff");
-  let parentFolderId = settings.folder_id;
-  for (const folderName of organizationFolderNames) {
-    parentFolderId = await ensureDriveFolder(
-      settings.drive_id, parentFolderId, folderName, userId, accountEmail
-    );
-  }
+  const branchFolderId = await ensureDriveFolder(
+    settings.drive_id, settings.folder_id, branchFolderName, userId, accountEmail
+  );
   const userFolderId = await ensureDriveFolder(
-    settings.drive_id, parentFolderId, userFolderName, userId, accountEmail
+    settings.drive_id, branchFolderId, userFolderName, userId, accountEmail
   );
   return {
     driveId: settings.drive_id,
     folderId: userFolderId,
-    path: [...organizationFolderNames, userFolderName].join("/")
+    path: `${branchFolderName}/${userFolderName}`
   };
 }
 
@@ -1016,7 +996,7 @@ async function createVisitationUploadSession(request) {
   }
   const folder = await ensureVisitationUserFolder(
     request.user.displayName,
-    await getOrganizationUnitPath(primaryUnit.id),
+    "General",
     request.user.id,
     connection.account_email
   );

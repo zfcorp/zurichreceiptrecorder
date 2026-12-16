@@ -8,8 +8,8 @@
     <title>Zurich Finance Corporation</title>
     <link rel="manifest" href="/manifest.webmanifest">
     <link rel="icon" href="/icon.svg" type="image/svg+xml">
-    <link rel="stylesheet" href="/styles.css?v=organization-structure-1">
-    <script src="/app.js?v=organization-structure-1" defer></script>
+    <link rel="stylesheet" href="/styles.css?v=organization-structure-2">
+    <script src="/app.js?v=organization-structure-2" defer></script>
   </head>
   <body>
     <header class="topbar">
@@ -204,7 +204,7 @@
           <form id="visitation-form">
             <label for="visitation-images">Proof images <span class="required">*</span></label>
             <input id="visitation-images" name="visitationImages" type="file" accept=".jpg,.jpeg,.png,.webp,.gif,.heic" multiple required>
-            <p class="visitation-help">Upload 1–10 images. JPG, PNG, WebP, GIF, or HEIC; each image can be up to 15 MB. Images are stored under your assigned primary organization unit in SharePoint.</p>
+            <p class="visitation-help">Upload 1–10 images. JPG, PNG, WebP, GIF, or HEIC; each image can be up to 15 MB. Your primary organization unit controls who can view the proof in this app.</p>
             <p class="visitation-upload-summary" id="visitation-upload-summary" role="status" aria-live="polite"></p>
             <button class="primary-button" id="visitation-save-button" type="submit">
               <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12.5 9.5 17 19 7.5" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>
@@ -322,7 +322,7 @@
               <div class="admin-section-heading">
                 <div>
                   <h3>Proof of Client Visitation</h3>
-                  <p>Paste the SharePoint folder link. Staff proof images are stored under their assigned primary organization unit.</p>
+                  <p>Paste the SharePoint folder link. Proof images use the existing General/staff folder layout; organization assignments control access in the app.</p>
                 </div>
               </div>
             </div>
