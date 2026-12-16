@@ -499,6 +499,79 @@ test("OneDrive connection uses organizational accounts and legacy image uploads 
   assert.match((await response.json()).error, /older app versions.*3 MB or smaller/);
 });
 
+test("visitation Microsoft callback saves tokens and the signed-in user's account connection", async () => {
+  const connection = await fetch(`${baseUrl}/api/visitation/connect`, {
+    headers: { cookie: adminCookie },
+    redirect: "manual"
+  });
+  assert.equal(connection.status, 302);
+  const loginUrl = new URL(connection.headers.get("location"));
+  const state = loginUrl.searchParams.get("state");
+  const stateCookie = connection.headers.get("set-cookie").split(";")[0];
+  const accountEmail = "visitation-oauth-test@zurichfinance.com.ph";
+  const originalFetch = global.fetch;
+
+  try {
+    global.fetch = async (url, options) => {
+      if (String(url).startsWith(baseUrl)) return originalFetch(url, options);
+      if (String(url).endsWith("/token")) {
+        return new Response(JSON.stringify({
+          access_token: "visitation-access-token",
+          refresh_token: "visitation-refresh-token",
+          expires_in: 3600
+        }), { status: 200, headers: { "content-type": "application/json" } });
+      }
+      if (String(url).startsWith("https://graph.microsoft.com/v1.0/me?")) {
+        return new Response(JSON.stringify({
+          mail: accountEmail,
+          userPrincipalName: accountEmail
+        }), { status: 200, headers: { "content-type": "application/json" } });
+      }
+      throw new Error(`Unexpected request while linking visitation account: ${url}`);
+    };
+
+    const callback = await fetch(
+      `${baseUrl}/api/visitation/microsoft/callback?code=visitation-code&state=${state}`,
+      {
+        headers: { cookie: `${adminCookie}; ${stateCookie}` },
+        redirect: "manual"
+      }
+    );
+    assert.equal(callback.status, 302);
+    assert.equal(callback.headers.get("location"), "/?visitation=connected");
+
+    const user = await server.database.prepare(
+      "SELECT id FROM users WHERE username = ?"
+    ).get("admin");
+    const linkedAccount = await server.database.prepare(`
+      SELECT user_id, account_email
+      FROM client_visitation_user_connections
+      WHERE user_id = ?
+    `).get(user.id);
+    assert.deepEqual(linkedAccount, {
+      user_id: user.id,
+      account_email: accountEmail
+    });
+    const savedTokens = await server.database.prepare(`
+      SELECT account_email, refresh_token
+      FROM client_visitation_microsoft_accounts
+      WHERE account_email = ?
+    `).get(accountEmail);
+    assert.deepEqual(savedTokens, {
+      account_email: accountEmail,
+      refresh_token: "visitation-refresh-token"
+    });
+  } finally {
+    global.fetch = originalFetch;
+    await server.database.prepare(
+      "DELETE FROM client_visitation_user_connections WHERE user_id = (SELECT id FROM users WHERE username = ?)"
+    ).run("admin");
+    await server.database.prepare(
+      "DELETE FROM client_visitation_microsoft_accounts WHERE account_email = ?"
+    ).run(accountEmail);
+  }
+});
+
 test("custom field filters produce an Excel file with the matching records and columns", async () => {
   const unauthenticated = await fetch(`${baseUrl}/api/receipts/export.xlsx`);
   assert.equal(unauthenticated.status, 401);

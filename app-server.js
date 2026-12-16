@@ -785,7 +785,8 @@ async function saveVisitationAccountTokens(tokens, accountEmail) {
       refresh_token = excluded.refresh_token,
       expires_at = excluded.expires_at,
       updated_at = CURRENT_TIMESTAMP
-  `).run(values);
+    RETURNING account_email
+  `).get(values);
   return values;
 }
 
@@ -796,7 +797,8 @@ async function saveVisitationUserConnection(userId, accountEmail) {
     ON CONFLICT (user_id) DO UPDATE SET
       account_email = excluded.account_email,
       connected_at = CURRENT_TIMESTAMP
-  `).run(userId, normalizeVisitationEmail(accountEmail));
+    RETURNING user_id
+  `).get(userId, normalizeVisitationEmail(accountEmail));
 }
 
 async function getVisitationAccessToken(userId = null, accountEmail = null) {
