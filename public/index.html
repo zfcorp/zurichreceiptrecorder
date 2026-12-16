@@ -8,8 +8,8 @@
     <title>Zurich Finance Corporation</title>
     <link rel="manifest" href="/manifest.webmanifest">
     <link rel="icon" href="/icon.svg" type="image/svg+xml">
-    <link rel="stylesheet" href="/styles.css?v=profile-menu-1">
-    <script src="/app.js?v=profile-menu-1" defer></script>
+    <link rel="stylesheet" href="/styles.css?v=organization-structure-1">
+    <script src="/app.js?v=organization-structure-1" defer></script>
   </head>
   <body>
     <header class="topbar">
@@ -204,7 +204,7 @@
           <form id="visitation-form">
             <label for="visitation-images">Proof images <span class="required">*</span></label>
             <input id="visitation-images" name="visitationImages" type="file" accept=".jpg,.jpeg,.png,.webp,.gif,.heic" multiple required>
-            <p class="visitation-help">Upload 1–10 images. JPG, PNG, WebP, GIF, or HEIC; each image can be up to 15 MB. Images are saved in your SharePoint proof folder, where their modified dates are recorded.</p>
+            <p class="visitation-help">Upload 1–10 images. JPG, PNG, WebP, GIF, or HEIC; each image can be up to 15 MB. Images are stored under your assigned primary organization unit in SharePoint.</p>
             <p class="visitation-upload-summary" id="visitation-upload-summary" role="status" aria-live="polite"></p>
             <button class="primary-button" id="visitation-save-button" type="submit">
               <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12.5 9.5 17 19 7.5" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>
@@ -238,7 +238,7 @@
           <div>
             <p class="eyebrow">SYSTEM ADMINISTRATION</p>
             <h2>Manage your workspace</h2>
-            <p class="admin-description">Manage staff access, group permissions, and the fields on every receipt.</p>
+            <p class="admin-description">Manage staff access, organization visibility, group permissions, and receipt settings.</p>
           </div>
         </div>
         <div class="admin-content">
@@ -246,6 +246,7 @@
             <p class="admin-sidebar-title">ADMIN SETTINGS</p>
             <button class="admin-sidebar-link" data-admin-home type="button">Overview</button>
             <button class="admin-sidebar-link" data-admin-open="users" type="button">Users</button>
+            <button class="admin-sidebar-link" data-admin-open="organization" type="button">Organization structure</button>
             <button class="admin-sidebar-link" data-admin-open="groups" type="button">User groups</button>
             <button class="admin-sidebar-link" data-admin-open="fields" type="button">Custom fields</button>
             <button class="admin-sidebar-link" data-admin-open="particulars" type="button">Particulars</button>
@@ -260,34 +261,40 @@
               <span class="admin-module-description">Create staff accounts, manage access, and reset passwords.</span>
               <span class="admin-module-link">Open users <span aria-hidden="true">→</span></span>
             </button>
-            <button class="admin-module-card" data-admin-open="groups" type="button">
+            <button class="admin-module-card" data-admin-open="organization" type="button">
               <span class="admin-module-icon" aria-hidden="true">02</span>
+              <span class="admin-module-title">Organization structure</span>
+              <span class="admin-module-description">Create areas and branches, and assign staff to the units they handle.</span>
+              <span class="admin-module-link">Manage organization <span aria-hidden="true">→</span></span>
+            </button>
+            <button class="admin-module-card" data-admin-open="groups" type="button">
+              <span class="admin-module-icon" aria-hidden="true">03</span>
               <span class="admin-module-title">User groups</span>
               <span class="admin-module-description">Organize staff and control what each group is allowed to do.</span>
               <span class="admin-module-link">Open user groups <span aria-hidden="true">→</span></span>
             </button>
             <button class="admin-module-card" data-admin-open="fields" type="button">
-              <span class="admin-module-icon" aria-hidden="true">03</span>
+              <span class="admin-module-icon" aria-hidden="true">04</span>
               <span class="admin-module-title">Custom fields</span>
               <span class="admin-module-description">Configure extra information collected on each receipt.</span>
               <span class="admin-module-link">Open custom fields <span aria-hidden="true">→</span></span>
             </button>
             <button class="admin-module-card" data-admin-open="onedrive" type="button">
-              <span class="admin-module-icon" aria-hidden="true">04</span>
+              <span class="admin-module-icon" aria-hidden="true">05</span>
               <span class="admin-module-title">OneDrive</span>
               <span class="admin-module-description">Connect the corporate account used to store receipt attachments.</span>
               <span class="admin-module-link">Manage OneDrive <span aria-hidden="true">→</span></span>
             </button>
             <button class="admin-module-card" data-admin-open="particulars" type="button">
-              <span class="admin-module-icon" aria-hidden="true">05</span>
+              <span class="admin-module-icon" aria-hidden="true">06</span>
               <span class="admin-module-title">Receipt particulars</span>
               <span class="admin-module-description">Add or hide choices shown in receipt entry and report filters.</span>
               <span class="admin-module-link">Open particulars <span aria-hidden="true">→</span></span>
             </button>
             <button class="admin-module-card" data-admin-open="visitation" type="button">
-              <span class="admin-module-icon" aria-hidden="true">06</span>
+              <span class="admin-module-icon" aria-hidden="true">07</span>
               <span class="admin-module-title">Client visitation</span>
-              <span class="admin-module-description">Configure the SharePoint folder and branches used for visitation proofs.</span>
+              <span class="admin-module-description">Configure the SharePoint folder used for visitation proofs.</span>
               <span class="admin-module-link">Open client visitation <span aria-hidden="true">→</span></span>
             </button>
           </section>
@@ -315,7 +322,7 @@
               <div class="admin-section-heading">
                 <div>
                   <h3>Proof of Client Visitation</h3>
-                  <p>Paste the SharePoint folder link. Staff choose a branch, and their proof images are stored in that branch under their own folder.</p>
+                  <p>Paste the SharePoint folder link. Staff proof images are stored under their assigned primary organization unit.</p>
                 </div>
               </div>
             </div>
@@ -327,19 +334,51 @@
                 <button class="primary-button compact-button" type="submit" id="visitation-settings-submit">Save SharePoint link</button>
               </div>
             </form>
-            <form class="admin-form" id="visitation-branch-form">
-              <label for="visitation-branch-name">New branch</label>
-              <div class="particulars-form-row">
-                <input id="visitation-branch-name" type="text" maxlength="80" required>
-                <button class="primary-button compact-button" type="submit">Add branch</button>
+          </section>
+
+          <section class="admin-pane" id="admin-organization-pane" data-admin-module="organization" hidden>
+            <div class="admin-module-header">
+              <button class="admin-back-button" data-admin-home type="button"><span aria-hidden="true">←</span> All admin modules</button>
+              <div class="admin-section-heading">
+                <div>
+                  <h3>Organization structure</h3>
+                  <p>Set up Head Office, areas, and branches. Assign users to one or more units and choose where their new receipts and visitation proofs belong.</p>
+                </div>
               </div>
-              <p class="admin-message" id="visitation-branch-message" role="status" aria-live="polite"></p>
-            </form>
-            <div class="table-scroll">
-              <table>
-                <thead><tr><th>Branch</th><th>Status</th><th>Actions</th></tr></thead>
-                <tbody id="visitation-branches-table-body"></tbody>
-              </table>
+            </div>
+            <p class="organization-scope-note">Organization visibility is applied in addition to each user's permission group. Existing records stay unchanged; new records use the user's primary unit. Users still need the appropriate group permission to view entries from other people.</p>
+            <div class="organization-layout">
+              <section class="organization-card">
+                <form class="admin-form" id="organization-unit-form">
+                  <h4>Create an area or branch</h4>
+                  <div class="admin-form-grid">
+                    <div><label for="organization-unit-type">Unit type</label><select id="organization-unit-type"><option value="area">Area</option><option value="branch">Branch</option></select></div>
+                    <div><label for="organization-parent">Parent unit</label><select id="organization-parent" required></select></div>
+                    <div class="organization-name-field"><label for="organization-unit-name">Unit name</label><input id="organization-unit-name" maxlength="80" required></div>
+                  </div>
+                  <div class="form-actions"><button class="primary-button compact-button" type="submit">Add unit</button></div>
+                  <p class="admin-message" id="organization-unit-message" role="status" aria-live="polite"></p>
+                </form>
+                <div class="organization-tree-wrap">
+                  <h4>Organization units</h4>
+                  <div id="organization-tree" class="organization-tree"></div>
+                </div>
+              </section>
+              <section class="organization-card">
+                <form class="admin-form" id="organization-assignment-form">
+                  <h4>Assign organization units</h4>
+                  <label for="organization-user">User</label>
+                  <select id="organization-user" required></select>
+                  <fieldset class="organization-units-fieldset">
+                    <legend>Units this user can access</legend>
+                    <div id="organization-unit-list" class="organization-unit-list"></div>
+                  </fieldset>
+                  <label for="organization-primary-unit">Primary unit for new entries</label>
+                  <select id="organization-primary-unit" required></select>
+                  <div class="form-actions"><button class="primary-button compact-button" type="submit">Save assignments</button></div>
+                  <p class="admin-message" id="organization-assignment-message" role="status" aria-live="polite"></p>
+                </form>
+              </section>
             </div>
           </section>
 

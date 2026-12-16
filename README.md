@@ -44,7 +44,7 @@ On a phone, open the deployed HTTPS address in the browser and use its **Add to 
 
 ## Proof of Client Visitation module
 
-The second standalone module uploads client visitation proof images to the configured SharePoint folder. Staff select 1–10 images; the app records the submission date automatically, and SharePoint records each file's modified date. Images are saved under the `General/<staff member>` folder.
+The second standalone module uploads client visitation proof images to the configured SharePoint folder. Staff select 1–10 images; the app records the submission date automatically, and SharePoint records each file's modified date. Images follow their full organization path (for example, `Head Office/Area/Branch/<staff member>`).
 
 1. Add these delegated Microsoft Graph permissions to the app registration: **User.Read**, **Files.ReadWrite**, and **offline_access**. Do not request **Files.ReadWrite.All** for this module; that tenant-wide permission triggers an administrator-consent screen for normal staff accounts.
 2. Add the redirect URI `http://localhost:3000/api/visitation/microsoft/callback` for local testing. Add your production origin as `https://YOUR_APP_HOST/api/visitation/microsoft/callback`.
@@ -59,6 +59,12 @@ The second standalone module uploads client visitation proof images to the confi
 - **Accounting:** view all receipts and download Excel reports.
 
 In **User accounts**, administrators can create, edit, disable, enable, or permanently delete accounts. Deleting an account preserves receipts already entered and retains the staff member's name in the record. In **User groups**, administrators can create groups and customize permissions for receipt creation, viewing, editing, deletion, Excel export, account management, group management, and custom fields. Keep at least one active user with both user- and group-management permissions. The application prevents changes that would remove the last system administrator.
+
+## Organization structure and record visibility
+
+Administrators with **Manage user accounts** permission can open **Organization structure** to create Areas under the seeded Head Office and Branches under an Area. Assign each user to one or more units and choose one of those assignments as their primary unit. New receipts and visitation proofs are tagged with that primary unit; users without a primary assignment cannot create new records. Changing assignments does not retag existing records; access to organization-tagged records follows the current assignments.
+
+Organization scope is an additional limit on the existing user-group permissions. A user assigned to Head Office can access units across the organization; an Area assignment includes its descendant branches, and a Branch assignment includes that branch. Multiple assignments combine these scopes. A group must still grant the relevant permission (for example, **View all receipts** or **View all client visitation proofs**) for the user to view other people's records within their organization scope. Users with own-record permissions continue to see their own records subject to organization scope. Records created before organization scoping are not assigned retroactively and continue to follow their prior ownership/group behavior.
 
 Administrators can create multiple accounts from **Create users in bulk** by downloading the Excel template and uploading the completed `.xlsx` workbook. The `Users` sheet must include `Username`, `Full Name`, `User Group`, and `Temporary Password` columns; user groups must match an existing group. Uploads are limited to 2 MB and 200 user rows. Valid rows are created while invalid or duplicate rows are skipped and reported individually. Imported users and users whose password an administrator resets must set a different password (10–200 characters) at next sign-in before accessing the workspace. A password reset signs out every existing session for that account. Existing accounts are not forced to change their passwords unless an administrator resets their password.
 

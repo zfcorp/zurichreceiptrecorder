@@ -1,4 +1,5 @@
 const assert = require("node:assert/strict");
+const crypto = require("node:crypto");
 const { once } = require("node:events");
 const fs = require("node:fs");
 const os = require("node:os");
@@ -30,6 +31,7 @@ let customFieldId;
 let bobReceiptId;
 let aliceId;
 let fieldOfficerGroupId;
+let headOfficeId;
 
 async function post(pathname, payload, cookie) {
   return fetch(`${baseUrl}${pathname}`, {
@@ -54,10 +56,28 @@ async function login(username, password) {
   return response.headers.get("set-cookie").split(";")[0];
 }
 
+async function assignOrganizationUnits(userId, unitIds, primaryUnitId, cookie = adminCookie) {
+  const response = await fetch(`${baseUrl}/api/admin/organization/users/${userId}/units`, {
+    method: "PUT",
+    headers: { "content-type": "application/json", cookie },
+    body: JSON.stringify({ unitIds, primaryUnitId })
+  });
+  assert.equal(response.status, 200, await response.clone().text());
+}
+
 before(async () => {
   await server.start();
   baseUrl = `http://127.0.0.1:${server.httpServer.address().port}`;
   adminCookie = await login("admin", process.env.ACCOUNTING_PASSWORD);
+  const organization = await json(await fetch(`${baseUrl}/api/admin/organization`, {
+    headers: { cookie: adminCookie }
+  }));
+  headOfficeId = organization.units.find((unit) => unit.type === "head_office").id;
+  await assignOrganizationUnits(
+    organization.users.find((user) => user.username === "admin").id,
+    [headOfficeId],
+    headOfficeId
+  );
 });
 
 test("homepage redirects to the static app shell", async () => {
@@ -71,6 +91,8 @@ test("homepage redirects to the static app shell", async () => {
   const html = await response.text();
   assert.match(html, /Zurich Finance Corporation/);
   assert.match(html, /id="receipt-image"[^>]*required/);
+  assert.match(html, /data-admin-open="organization"/);
+  assert.match(html, /id="organization-assignment-form"/);
 });
 
 test("client visitation form collects proof images without requiring visit details", async () => {
@@ -160,6 +182,7 @@ test("login is required and user-group permissions isolate field-officer receipt
     assert.equal(created.status, 201);
     const { id } = await created.json();
     if (username === "alice") aliceId = id;
+    await assignOrganizationUnits(id, [headOfficeId], headOfficeId);
   }
   const duplicateUsername = await post("/api/admin/users", {
     username: "ALICE",
@@ -177,6 +200,8 @@ test("login is required and user-group permissions isolate field-officer receipt
     groupId: accountingGroup.id
   }, adminCookie);
   assert.equal(accountant.status, 201);
+  const accountantUser = await accountant.json();
+  await assignOrganizationUnits(accountantUser.id, [headOfficeId], headOfficeId);
 
   officerCookie = await login("alice", "Field-officer-password-01");
   const invalidReceipt = await post("/api/receipts", {
@@ -1140,4 +1165,346 @@ test("administrator password reset forces a new password and revokes all account
     headers: { cookie: ownPasswordLogin.headers.get("set-cookie").split(";")[0] }
   }));
   assert.equal(alice.mustChangePassword, false);
+});
+
+test("organization assignments scope receipts and visitations and tag new receipts with the primary unit", async () => {
+  const createUnit = async (name, type, parentId) => {
+    const response = await post("/api/admin/organization/units", { name, type, parentId }, adminCookie);
+    assert.equal(response.status, 201, await response.clone().text());
+    return (await response.json()).id;
+  };
+  const areaNorthId = await createUnit("Area North", "area", headOfficeId);
+  const areaSouthId = await createUnit("Area South", "area", headOfficeId);
+  const branchNorthOneId = await createUnit("North Branch 1", "branch", areaNorthId);
+  const branchNorthTwoId = await createUnit("North Branch 2", "branch", areaNorthId);
+  const branchSouthOneId = await createUnit("South Branch 1", "branch", areaSouthId);
+  const branchSouthTwoId = await createUnit("South Branch 2", "branch", areaSouthId);
+  const invalidParent = await post("/api/admin/organization/units", {
+    name: "Invalid Area",
+    type: "area",
+    parentId: branchNorthOneId
+  }, adminCookie);
+  assert.equal(invalidParent.status, 400);
+  const duplicateArea = await post("/api/admin/organization/units", {
+    name: "Area North",
+    type: "area",
+    parentId: headOfficeId
+  }, adminCookie);
+  assert.equal(duplicateArea.status, 409);
+
+  const group = await json(await post("/api/admin/groups", {
+    name: "Organization Scope Reader",
+    description: "Test group with read-all and receipt-create permissions.",
+    permissions: ["receipts:read_all", "receipts:create", "visitations:read_all", "visitations:create"]
+  }, adminCookie));
+  const createdUser = await json(await post("/api/admin/users", {
+    username: "orgreader",
+    displayName: "Organization Reader",
+    password: "Org-reader-password-01",
+    groupId: group.id
+  }, adminCookie));
+  const readerId = createdUser.id;
+  await assignOrganizationUnits(readerId, [areaNorthId, branchSouthOneId], areaNorthId);
+  const readerCookie = await login("orgreader", "Org-reader-password-01");
+  const savedAssignment = (await json(await fetch(`${baseUrl}/api/admin/organization`, {
+    headers: { cookie: adminCookie }
+  }))).users.find((user) => user.id === readerId);
+  assert.deepEqual(savedAssignment.unitIds, [areaNorthId, branchSouthOneId]);
+  assert.equal(savedAssignment.primaryUnitId, areaNorthId);
+
+  const insertReceipt = async (number, unitId, onedriveFileId = null) => {
+    const result = await server.database.prepare(`
+      INSERT INTO receipts (
+        receipt_date, si_or_number, particulars, amount_cents, created_by,
+        created_by_name, organization_unit_id, onedrive_file_id
+      )
+      VALUES ('2026-10-14', ?, 'Organization test', 1000, ?, 'Test User', ?, ?)
+    `).run(number, readerId, unitId, onedriveFileId);
+    return result.lastInsertRowid;
+  };
+  const northOneReceiptId = await insertReceipt("ORG-NORTH-1", branchNorthOneId);
+  await insertReceipt("ORG-NORTH-2", branchNorthTwoId);
+  await insertReceipt("ORG-SOUTH-1", branchSouthOneId);
+  const outsideReceiptId = await insertReceipt("ORG-SOUTH-2", branchSouthTwoId, "outside-org-file");
+  await insertReceipt("ORG-LEGACY", null);
+
+  const receiptList = await json(await fetch(`${baseUrl}/api/receipts`, {
+    headers: { cookie: readerCookie }
+  }));
+  const receiptNumbers = receiptList.receipts.map((receipt) => receipt.siOrNumber);
+  for (const number of ["ORG-NORTH-1", "ORG-NORTH-2", "ORG-SOUTH-1", "ORG-LEGACY"]) {
+    assert.ok(receiptNumbers.includes(number), `${number} should be visible in the combined assigned scopes`);
+  }
+  assert.ok(!receiptNumbers.includes("ORG-SOUTH-2"), "records outside assigned scopes must be hidden");
+  const headOfficeReceiptList = await json(await fetch(`${baseUrl}/api/receipts`, {
+    headers: { cookie: adminCookie }
+  }));
+  assert.ok(headOfficeReceiptList.receipts.some((receipt) => receipt.siOrNumber === "ORG-SOUTH-2"));
+
+  for (const [method, suffix, body] of [
+    ["GET", "/image", undefined],
+    ["PUT", "", { date: "2026-10-14" }],
+    ["DELETE", "", undefined]
+  ]) {
+    const response = await fetch(`${baseUrl}/api/receipts/${outsideReceiptId}${suffix}`, {
+      method,
+      headers: {
+        cookie: readerCookie,
+        ...(body ? { "content-type": "application/json" } : {})
+      },
+      ...(body ? { body: JSON.stringify(body) } : {})
+    });
+    assert.equal(response.status, 403);
+  }
+  assert.ok(await server.database.prepare("SELECT id FROM receipts WHERE id = ?").get(outsideReceiptId));
+
+  const insertVisitation = async (name, unitId) => {
+    const result = await server.database.prepare(`
+      INSERT INTO client_visitations (
+        visit_date, client_name, branch, created_by, created_by_name, organization_unit_id
+      )
+      VALUES ('2026-10-14', ?, '', ?, 'Test User', ?)
+    `).run(name, readerId, unitId);
+    return result.lastInsertRowid;
+  };
+  await insertVisitation("ORG-VISIT-NORTH-1", branchNorthOneId);
+  await insertVisitation("ORG-VISIT-NORTH-2", branchNorthTwoId);
+  await insertVisitation("ORG-VISIT-SOUTH-1", branchSouthOneId);
+  const outsideVisitationId = await insertVisitation("ORG-VISIT-SOUTH-2", branchSouthTwoId);
+  await insertVisitation("ORG-VISIT-LEGACY", null);
+  const outsideAttachment = await server.database.prepare(`
+    INSERT INTO client_visitation_attachments (
+      visitation_id, file_id, drive_id, name, mime_type, account_email
+    )
+    VALUES (?, 'outside-file', 'outside-drive', 'outside.jpg', 'image/jpeg', 'orgreader@example.test')
+  `).run(outsideVisitationId);
+  const visitationList = await json(await fetch(`${baseUrl}/api/visitations`, {
+    headers: { cookie: readerCookie }
+  }));
+  const visitationNames = visitationList.visitations.map((visitation) => visitation.clientName);
+  for (const name of ["ORG-VISIT-NORTH-1", "ORG-VISIT-NORTH-2", "ORG-VISIT-SOUTH-1", "ORG-VISIT-LEGACY"]) {
+    assert.ok(visitationNames.includes(name), `${name} should be visible in the combined assigned scopes`);
+  }
+  assert.ok(!visitationNames.includes("ORG-VISIT-SOUTH-2"));
+  const headOfficeVisitations = await json(await fetch(`${baseUrl}/api/visitations`, {
+    headers: { cookie: adminCookie }
+  }));
+  assert.ok(headOfficeVisitations.visitations.some((visitation) => visitation.clientName === "ORG-VISIT-SOUTH-2"));
+  const outsideImage = await fetch(
+    `${baseUrl}/api/visitations/${outsideVisitationId}/attachments/${outsideAttachment.lastInsertRowid}`,
+    { headers: { cookie: readerCookie } }
+  );
+  assert.equal(outsideImage.status, 403);
+  const outsideDelete = await fetch(`${baseUrl}/api/visitations/${outsideVisitationId}`, {
+    method: "DELETE",
+    headers: { cookie: readerCookie }
+  });
+  assert.equal(outsideDelete.status, 403);
+
+  const unassignedCookie = await login("bulkstaff", "Permanent-password-01");
+  const unassignedCreate = await post("/api/receipts", {
+    date: "2026-10-14",
+    siOrNumber: "ORG-UNASSIGNED",
+    particulars: "Repairs",
+    amount: 1
+  }, unassignedCookie);
+  assert.equal(unassignedCreate.status, 403);
+  assert.match((await unassignedCreate.json()).error, /assign your primary organization unit/i);
+
+  const previousOneDriveAuth = await server.database.prepare(
+    "SELECT access_token, refresh_token, expires_at, account_email FROM onedrive_auth WHERE id = 1"
+  ).get();
+  await server.database.prepare(`
+    INSERT INTO onedrive_auth (id, access_token, refresh_token, expires_at, account_email)
+    VALUES (1, 'org-test-access', 'org-test-refresh', ?, 'org-test@example.test')
+    ON CONFLICT (id) DO UPDATE SET
+      access_token = excluded.access_token,
+      refresh_token = excluded.refresh_token,
+      expires_at = excluded.expires_at,
+      account_email = excluded.account_email
+  `).run(Date.now() + 3600000);
+  const originalFetch = global.fetch;
+  const uploadFileId = "org-primary-receipt-file";
+  const uploadUrl = "https://contoso.up.1drv.com/org-primary-upload";
+  let uploadedFileName = "";
+  const imageSize = 3;
+  global.fetch = async (input, options = {}) => {
+    const url = String(input);
+    if (url.startsWith(baseUrl)) return originalFetch(input, options);
+    if (url.startsWith("https://graph.microsoft.com/v1.0/")) {
+      if (url.endsWith("/Receipt%20Uploads?$select=id,name,folder")) {
+        return new Response(JSON.stringify({ id: "receipt-root", name: "Receipt Uploads", folder: {} }), { status: 200 });
+      }
+      if (url.includes("/drive/root:/Receipt%20Uploads/")) {
+        return new Response(JSON.stringify({ id: "user-folder", name: "Organization Reader", folder: {} }), { status: 200 });
+      }
+      if (url.endsWith("/createUploadSession")) {
+        uploadedFileName = decodeURIComponent(url.match(/\/items\/user-folder:\/(.+):\/createUploadSession$/)[1]);
+        return new Response(JSON.stringify({
+          uploadUrl,
+          expirationDateTime: new Date(Date.now() + 3600000).toISOString()
+        }), { status: 200 });
+      }
+      if (url.includes(`/drive/items/${uploadFileId}?`)) {
+        return new Response(JSON.stringify({
+          id: uploadFileId,
+          name: uploadedFileName,
+          size: imageSize,
+          parentReference: { id: "user-folder" }
+        }), { status: 200 });
+      }
+      if (url.endsWith("/createLink")) {
+        return new Response(JSON.stringify({ link: { webUrl: "https://1drv.ms/i/s!org-primary" } }), { status: 200 });
+      }
+    }
+    if (url === uploadUrl && options.method === "PUT") {
+      return new Response(JSON.stringify({ id: uploadFileId }), { status: 201 });
+    }
+    throw new Error(`Unexpected request during organization receipt upload: ${url}`);
+  };
+  try {
+    const uploadSession = await json(await post("/api/receipts/image-upload-sessions", {
+      name: "proof.jpg",
+      type: "image/jpeg",
+      size: imageSize
+    }, readerCookie));
+    const chunk = await fetch(`${baseUrl}/api/receipts/image-upload-chunks`, {
+      method: "PUT",
+      headers: {
+        "content-type": "application/octet-stream",
+        "content-range": `bytes 0-${imageSize - 1}/${imageSize}`,
+        "x-receipt-upload-token": uploadSession.uploadToken,
+        cookie: readerCookie
+      },
+      body: Buffer.from([1, 2, 3])
+    });
+    assert.equal(chunk.status, 200);
+    const uploadResult = await chunk.json();
+    assert.equal(uploadResult.fileId, uploadFileId);
+    const receiptResponse = await post("/api/receipts", {
+      date: "2026-10-14",
+      siOrNumber: "ORG-PRIMARY-CREATE",
+      particulars: "Repairs",
+      amount: 5,
+      customValues: { [customFieldId]: "Finance" },
+      imageUploadToken: uploadSession.uploadToken,
+      imageFileId: uploadFileId
+    }, readerCookie);
+    assert.equal(receiptResponse.status, 201, await receiptResponse.clone().text());
+    const createdReceipt = await receiptResponse.json();
+    const savedPrimaryReceipt = await server.database.prepare(`
+      SELECT organization_unit_id FROM receipts WHERE id = ?
+    `).get(createdReceipt.id);
+    assert.equal(savedPrimaryReceipt.organization_unit_id, areaNorthId);
+  } finally {
+    global.fetch = originalFetch;
+    if (previousOneDriveAuth) {
+      await server.database.prepare(`
+        UPDATE onedrive_auth SET access_token = ?, refresh_token = ?, expires_at = ?,
+          account_email = ? WHERE id = 1
+      `).run(
+        previousOneDriveAuth.access_token,
+        previousOneDriveAuth.refresh_token,
+        previousOneDriveAuth.expires_at,
+        previousOneDriveAuth.account_email
+      );
+    } else {
+      await server.database.prepare("DELETE FROM onedrive_auth WHERE id = 1").run();
+    }
+  }
+
+  const rootDelete = await fetch(`${baseUrl}/api/admin/organization/units/${headOfficeId}`, {
+    method: "DELETE",
+    headers: { cookie: adminCookie }
+  });
+  assert.equal(rootDelete.status, 404);
+  const assignedUnitDelete = await fetch(`${baseUrl}/api/admin/organization/units/${branchSouthTwoId}`, {
+    method: "DELETE",
+    headers: { cookie: adminCookie }
+  });
+  assert.equal(assignedUnitDelete.status, 409);
+  const legacyRecord = await server.database.prepare(
+    "SELECT organization_unit_id FROM receipts WHERE si_or_number = 'ORG-LEGACY'"
+  ).get();
+  assert.equal(legacyRecord.organization_unit_id, null);
+
+  const visitationAccount = "orgreader@zurichfinance.com.ph";
+  await server.database.prepare(`
+    INSERT INTO client_visitation_microsoft_accounts (
+      account_email, access_token, refresh_token, expires_at
+    )
+    VALUES (?, 'org-visitation-access', 'org-visitation-refresh', ?)
+  `).run(visitationAccount, Date.now() + 3600000);
+  const visitationPayload = {
+    uploadUrl: "https://contoso.up.1drv.com/org-visitation-upload",
+    fileName: "proof-upload.jpg",
+    originalName: "proof-upload.jpg",
+    folderId: "org-visitation-folder",
+    driveId: "org-visitation-drive",
+    folderPath: "Area North/Organization Reader",
+    size: 3,
+    type: "image/jpeg",
+    userId: readerId,
+    organizationUnitId: areaNorthId,
+    accountEmail: visitationAccount,
+    expiresAt: Date.now() + 3600000
+  };
+  const encodedVisitationPayload = Buffer.from(JSON.stringify(visitationPayload)).toString("base64url");
+  const visitationSignature = crypto.createHmac("sha256", process.env.SESSION_SECRET)
+    .update(encodedVisitationPayload).digest("base64url");
+  const visitationUploadToken = `${encodedVisitationPayload}.${visitationSignature}`;
+  const originalVisitationFetch = global.fetch;
+  global.fetch = async (input, options = {}) => {
+    const url = String(input);
+    if (url.startsWith(baseUrl)) return originalVisitationFetch(input, options);
+    if (url.includes("/drives/org-visitation-drive/items/org-visitation-file?")) {
+      return new Response(JSON.stringify({
+        id: "org-visitation-file",
+        name: visitationPayload.fileName,
+        size: visitationPayload.size,
+        parentReference: {
+          driveId: visitationPayload.driveId,
+          id: visitationPayload.folderId
+        }
+      }), { status: 200 });
+    }
+    throw new Error(`Unexpected request during organization visitation upload: ${url}`);
+  };
+  try {
+    const visitationResponse = await post("/api/visitations", {
+      attachments: [{
+        uploadToken: visitationUploadToken,
+        fileId: "org-visitation-file"
+      }]
+    }, readerCookie);
+    assert.equal(visitationResponse.status, 201, await visitationResponse.clone().text());
+    const savedVisitation = await server.database.prepare(`
+      SELECT organization_unit_id, branch
+      FROM client_visitations WHERE client_name = 'Proof upload'
+      ORDER BY id DESC LIMIT 1
+    `).get();
+    assert.equal(savedVisitation.organization_unit_id, areaNorthId);
+    assert.equal(savedVisitation.branch, "Area North");
+  } finally {
+    global.fetch = originalVisitationFetch;
+    await server.database.prepare(
+      "DELETE FROM client_visitation_microsoft_accounts WHERE account_email = ?"
+    ).run(visitationAccount);
+  }
+
+  await assignOrganizationUnits(readerId, [branchNorthOneId], branchNorthOneId);
+  const branchReceiptList = await json(await fetch(`${baseUrl}/api/receipts`, {
+    headers: { cookie: readerCookie }
+  }));
+  const branchReceiptNumbers = branchReceiptList.receipts.map((receipt) => receipt.siOrNumber);
+  assert.ok(branchReceiptNumbers.includes("ORG-NORTH-1"));
+  assert.ok(!branchReceiptNumbers.includes("ORG-NORTH-2"));
+  assert.ok(!branchReceiptNumbers.includes("ORG-SOUTH-1"));
+  const branchVisitations = await json(await fetch(`${baseUrl}/api/visitations`, {
+    headers: { cookie: readerCookie }
+  }));
+  const branchVisitationNames = branchVisitations.visitations.map((visitation) => visitation.clientName);
+  assert.ok(branchVisitationNames.includes("ORG-VISIT-NORTH-1"));
+  assert.ok(!branchVisitationNames.includes("ORG-VISIT-NORTH-2"));
+  assert.ok(!branchVisitationNames.includes("ORG-VISIT-SOUTH-1"));
 });

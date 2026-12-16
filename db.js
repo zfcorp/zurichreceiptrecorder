@@ -25,6 +25,29 @@ const sqliteSchema = `
     active INTEGER NOT NULL DEFAULT 1,
     created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
   );
+  CREATE TABLE IF NOT EXISTS organization_units (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    name TEXT NOT NULL,
+    unit_type TEXT NOT NULL CHECK (unit_type IN ('head_office', 'area', 'branch')),
+    parent_id INTEGER REFERENCES organization_units(id) ON DELETE RESTRICT,
+    created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+  );
+  CREATE UNIQUE INDEX IF NOT EXISTS organization_units_one_head_office_idx
+    ON organization_units(unit_type) WHERE unit_type = 'head_office';
+  CREATE UNIQUE INDEX IF NOT EXISTS organization_units_parent_name_unique_idx
+    ON organization_units(parent_id, name COLLATE NOCASE);
+  CREATE INDEX IF NOT EXISTS organization_units_parent_idx ON organization_units(parent_id);
+  CREATE TABLE IF NOT EXISTS user_organization_units (
+    user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    organization_unit_id INTEGER NOT NULL REFERENCES organization_units(id) ON DELETE RESTRICT,
+    is_primary INTEGER NOT NULL DEFAULT 0 CHECK (is_primary IN (0, 1)),
+    assigned_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    PRIMARY KEY (user_id, organization_unit_id)
+  );
+  CREATE UNIQUE INDEX IF NOT EXISTS user_organization_units_one_primary_idx
+    ON user_organization_units(user_id) WHERE is_primary = 1;
+  CREATE INDEX IF NOT EXISTS user_organization_units_unit_idx
+    ON user_organization_units(organization_unit_id, user_id);
   CREATE TABLE IF NOT EXISTS receipts (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     receipt_date TEXT NOT NULL,
@@ -35,6 +58,7 @@ const sqliteSchema = `
     amount_cents INTEGER NOT NULL CHECK (amount_cents > 0),
     custom_values TEXT NOT NULL DEFAULT '{}',
     created_by INTEGER REFERENCES users(id) ON DELETE SET NULL,
+    organization_unit_id INTEGER REFERENCES organization_units(id) ON DELETE RESTRICT,
     created_by_name TEXT,
     created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
     updated_at TEXT
@@ -102,6 +126,7 @@ const sqliteSchema = `
     location TEXT NOT NULL DEFAULT '',
     notes TEXT NOT NULL DEFAULT '',
     created_by INTEGER REFERENCES users(id) ON DELETE SET NULL,
+    organization_unit_id INTEGER REFERENCES organization_units(id) ON DELETE RESTRICT,
     created_by_name TEXT,
     created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
     updated_at TEXT
@@ -324,6 +349,7 @@ class ReceiptDatabase {
     } else {
       this.database.exec(sqliteSchema);
       const existingColumns = this.database.pragma("table_info(receipts)");
+      const existingVisitationColumns = this.database.pragma("table_info(client_visitations)");
       const existingUserColumns = this.database.pragma("table_info(users)");
       if (!existingUserColumns.some((column) => column.name === "must_change_password")) {
         this.database.exec("ALTER TABLE users ADD COLUMN must_change_password INTEGER NOT NULL DEFAULT 0");
@@ -336,6 +362,7 @@ class ReceiptDatabase {
         ["particulars_category", "TEXT NOT NULL DEFAULT ''"],
         ["particulars_detail", "TEXT NOT NULL DEFAULT ''"],
         ["created_by", "INTEGER REFERENCES users(id) ON DELETE SET NULL"],
+        ["organization_unit_id", "INTEGER REFERENCES organization_units(id) ON DELETE RESTRICT"],
         ["created_by_name", "TEXT"],
         ["updated_at", "TEXT"]
       ];
@@ -351,7 +378,16 @@ class ReceiptDatabase {
           this.database.exec(`ALTER TABLE receipts ADD COLUMN ${name} ${declaration}`);
         }
       }
+      if (!existingVisitationColumns.some((column) => column.name === "organization_unit_id")) {
+        this.database.exec(
+          "ALTER TABLE client_visitations ADD COLUMN organization_unit_id INTEGER REFERENCES organization_units(id) ON DELETE RESTRICT"
+        );
+      }
       this.database.exec(`
+        CREATE INDEX IF NOT EXISTS receipts_organization_unit_idx
+          ON receipts(organization_unit_id, receipt_date DESC, id DESC);
+        CREATE INDEX IF NOT EXISTS client_visitations_organization_unit_idx
+          ON client_visitations(organization_unit_id, visit_date DESC, id DESC);
         INSERT OR IGNORE INTO onedrive_accounts (account_email, access_token, refresh_token, expires_at)
         SELECT LOWER(account_email), access_token, refresh_token, expires_at
         FROM onedrive_auth WHERE id = 1

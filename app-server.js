@@ -98,6 +98,10 @@ function findUserById(userId) {
 
 async function initializeStorage() {
   await database.initialize();
+  await database.prepare(`
+    INSERT OR IGNORE INTO organization_units (name, unit_type)
+    VALUES ('Head Office', 'head_office')
+  `).run();
   for (const [sortOrder, label] of ["Repairs", "Meals", "Registration", "Others"].entries()) {
     await database.prepare(`
       INSERT OR IGNORE INTO receipt_particulars (label, sort_order)
@@ -502,14 +506,20 @@ async function createReceiptImageUploadSession(request) {
     if (!request.user.permissions.includes("receipts:create")) {
       throw imageInputError("Your user group cannot create receipts.", 403);
     }
+    if (!await getPrimaryOrganizationUnit(request.user.id)) {
+      throw imageInputError("Ask an administrator to assign your primary organization unit before creating receipts.", 403);
+    }
   } else {
     if (!Number.isSafeInteger(receiptId) || receiptId <= 0) {
       throw imageInputError("Select a valid receipt.", 400);
     }
     const receipt = await database.prepare(
-      "SELECT id, created_by FROM receipts WHERE id = ?"
+      "SELECT id, created_by, organization_unit_id FROM receipts WHERE id = ?"
     ).get(receiptId);
     if (!receipt) throw imageInputError("Receipt not found.", 404);
+    if (!await userCanAccessOrganizationUnit(request.user.id, receipt.organization_unit_id)) {
+      throw imageInputError("This receipt is outside your organization scope.", 403);
+    }
     if (!userCan("receipts:edit_own", receipt, request.user)) {
       throw imageInputError("Your user group cannot edit this receipt.", 403);
     }
@@ -919,16 +929,40 @@ async function ensureDriveFolder(driveId, parentId, name, userId = null, account
   return folder.id;
 }
 
-async function ensureVisitationUserFolder(displayName, branchName, userId = null, accountEmail = null) {
+async function getOrganizationUnitPath(organizationUnitId) {
+  const rows = await database.prepare(`
+    WITH RECURSIVE organization_path(id, name, unit_type, parent_id, depth) AS (
+      SELECT id, name, unit_type, parent_id, 0
+      FROM organization_units
+      WHERE id = ?
+      UNION ALL
+      SELECT parent.id, parent.name, parent.unit_type, parent.parent_id, organization_path.depth + 1
+      FROM organization_units parent
+      JOIN organization_path ON parent.id = organization_path.parent_id
+    )
+    SELECT name FROM organization_path ORDER BY depth DESC
+  `).all(organizationUnitId);
+  if (!rows.length) throw new Error("The assigned organization unit could not be found.");
+  return rows.map((row) => row.name);
+}
+
+async function ensureVisitationUserFolder(displayName, organizationPath, userId = null, accountEmail = null) {
   const settings = await resolveVisitationFolder(userId, accountEmail);
-  const branchFolderName = sharePointFolderName(branchName, "General");
+  const organizationFolderNames = organizationPath.map((name) => sharePointFolderName(name, "General"));
   const userFolderName = sharePointFolderName(displayName, "Staff");
-  const branchFolderId = await ensureDriveFolder(settings.drive_id, settings.folder_id, branchFolderName, userId, accountEmail);
-  const userFolderId = await ensureDriveFolder(settings.drive_id, branchFolderId, userFolderName, userId, accountEmail);
+  let parentFolderId = settings.folder_id;
+  for (const folderName of organizationFolderNames) {
+    parentFolderId = await ensureDriveFolder(
+      settings.drive_id, parentFolderId, folderName, userId, accountEmail
+    );
+  }
+  const userFolderId = await ensureDriveFolder(
+    settings.drive_id, parentFolderId, userFolderName, userId, accountEmail
+  );
   return {
     driveId: settings.drive_id,
     folderId: userFolderId,
-    path: `${branchFolderName}/${userFolderName}`
+    path: [...organizationFolderNames, userFolderName].join("/")
   };
 }
 
@@ -970,6 +1004,10 @@ async function createVisitationUploadSession(request) {
   if (!request.user.permissions.includes("visitations:create")) {
     throw imageInputError("Your user group cannot create client visitation proofs.", 403);
   }
+  const primaryUnit = await getPrimaryOrganizationUnit(request.user.id);
+  if (!primaryUnit) {
+    throw imageInputError("Ask an administrator to assign your primary organization unit before uploading visitation proofs.", 403);
+  }
   const attachment = validateVisitationImage(name, type, size);
   const connection = await getVisitationUserConnection(request.user.id);
   if (!connection) throw imageInputError("Link your @zurichfinance.com.ph Microsoft account first.", 403);
@@ -978,7 +1016,7 @@ async function createVisitationUploadSession(request) {
   }
   const folder = await ensureVisitationUserFolder(
     request.user.displayName,
-    "General",
+    await getOrganizationUnitPath(primaryUnit.id),
     request.user.id,
     connection.account_email
   );
@@ -1012,6 +1050,7 @@ async function createVisitationUploadSession(request) {
     size,
     type: attachment.type,
     userId: request.user.id,
+    organizationUnitId: primaryUnit.id,
     accountEmail: connection.account_email,
     expiresAt
   });
@@ -1064,6 +1103,7 @@ async function completeVisitationUpload(uploadToken, fileId, userId) {
     name: session.originalName,
     type: session.type,
     size: session.size,
+    organizationUnitId: session.organizationUnitId,
     accountEmail: session.accountEmail
   };
 }
@@ -1208,7 +1248,25 @@ function getFilters(request, fields, response) {
   const range = readDateRange(request, response);
   if (!range) return null;
   const clauses = [];
-  const values = { from_date: range.fromDate, to_date: range.toDate };
+  const values = {
+    from_date: range.fromDate,
+    to_date: range.toDate,
+    scope_org_user_id: request.user.id
+  };
+  clauses.push(`(
+    r.organization_unit_id IS NULL OR r.organization_unit_id IN (
+      WITH RECURSIVE accessible_units(id) AS (
+        SELECT organization_unit_id
+        FROM user_organization_units
+        WHERE user_id = @scope_org_user_id
+        UNION
+        SELECT child.id
+        FROM organization_units child
+        JOIN accessible_units parent ON child.parent_id = parent.id
+      )
+      SELECT id FROM accessible_units
+    )
+  )`);
   if (range.fromDate) clauses.push("r.receipt_date >= @from_date");
   if (range.toDate) clauses.push("r.receipt_date <= @to_date");
 
@@ -1327,9 +1385,16 @@ async function getReceiptRows(filters) {
       r.si_or_number, r.particulars, r.particulars_category, r.particulars_detail, r.amount_cents,
       r.custom_values, r.created_by, r.created_at, r.image_url, r.onedrive_file_id,
       r.attachment_name, r.attachment_type,
-      COALESCE(u.display_name, r.created_by_name) AS creator_name
+      COALESCE(u.display_name, r.created_by_name) AS creator_name,
+      CASE
+        WHEN organization_units.unit_type = 'branch'
+          THEN organization_parent.name || ' / ' || organization_units.name
+        ELSE organization_units.name
+      END AS organization_unit_name
     FROM receipts r
     LEFT JOIN users u ON u.id = r.created_by
+    LEFT JOIN organization_units ON organization_units.id = r.organization_unit_id
+    LEFT JOIN organization_units organization_parent ON organization_parent.id = organization_units.parent_id
     ${where}
     ORDER BY r.receipt_date DESC, r.id DESC
   `).all(filters.values);
@@ -1379,6 +1444,32 @@ function validateCustomValues(input, fields) {
 function userCan(permission, receipt, user) {
   return user.permissions.includes(permission.replace("_own", "_all")) ||
     (user.permissions.includes(permission) && receipt.created_by === user.id);
+}
+
+async function getPrimaryOrganizationUnit(userId) {
+  return database.prepare(`
+    SELECT organization_units.id, organization_units.name, organization_units.unit_type
+    FROM user_organization_units
+    JOIN organization_units ON organization_units.id = user_organization_units.organization_unit_id
+    WHERE user_organization_units.user_id = ? AND user_organization_units.is_primary = 1
+  `).get(userId);
+}
+
+async function userCanAccessOrganizationUnit(userId, organizationUnitId) {
+  if (organizationUnitId === null || organizationUnitId === undefined) return true;
+  const access = await database.prepare(`
+    WITH RECURSIVE accessible_units(id) AS (
+      SELECT organization_unit_id
+      FROM user_organization_units
+      WHERE user_id = ?
+      UNION
+      SELECT child.id
+      FROM organization_units child
+      JOIN accessible_units parent ON child.parent_id = parent.id
+    )
+    SELECT 1 AS allowed FROM accessible_units WHERE id = ? LIMIT 1
+  `).get(userId, organizationUnitId);
+  return Boolean(access);
 }
 
 function validatedPermissions(input) {
@@ -1763,13 +1854,34 @@ app.get("/api/visitations", requireAuth, async (request, response) => {
     return response.status(403).json({ error: "Your user group cannot view client visitation proofs." });
   }
   const rows = await database.prepare(`
-    SELECT id, visit_date, client_name, branch, contact_person, location, notes,
-      created_by, created_by_name, created_at, updated_at
-    FROM client_visitations
-    ${canReadAll ? "" : "WHERE created_by = ?"}
-    ORDER BY visit_date DESC, id DESC
+    SELECT v.id, v.visit_date, v.client_name, v.branch, v.contact_person, v.location, v.notes,
+      v.created_by, v.organization_unit_id, v.created_by_name, v.created_at, v.updated_at,
+      CASE
+        WHEN organization_units.unit_type = 'branch'
+          THEN organization_parent.name || ' / ' || organization_units.name
+        ELSE organization_units.name
+      END AS organization_unit_name
+    FROM client_visitations v
+    LEFT JOIN organization_units ON organization_units.id = v.organization_unit_id
+    LEFT JOIN organization_units organization_parent ON organization_parent.id = organization_units.parent_id
+    WHERE (
+      v.organization_unit_id IS NULL OR v.organization_unit_id IN (
+        WITH RECURSIVE accessible_units(id) AS (
+          SELECT organization_unit_id
+          FROM user_organization_units
+          WHERE user_id = ?
+          UNION
+          SELECT child.id
+          FROM organization_units child
+          JOIN accessible_units parent ON child.parent_id = parent.id
+        )
+        SELECT id FROM accessible_units
+      )
+    )
+    ${canReadAll ? "" : "AND v.created_by = ?"}
+    ORDER BY v.visit_date DESC, v.id DESC
     LIMIT 200
-  `).all(...(canReadAll ? [] : [request.user.id]));
+  `).all(...(canReadAll ? [request.user.id] : [request.user.id, request.user.id]));
   const visitations = [];
   for (const row of rows) {
     const attachments = await database.prepare(`
@@ -1780,7 +1892,7 @@ app.get("/api/visitations", requireAuth, async (request, response) => {
       id: row.id,
       date: row.visit_date,
       clientName: row.client_name,
-      branch: row.branch,
+      branch: row.organization_unit_name || row.branch,
       contactPerson: row.contact_person,
       location: row.location,
       notes: row.notes,
@@ -1800,25 +1912,27 @@ app.get("/api/visitations", requireAuth, async (request, response) => {
 });
 
 app.post("/api/visitations", requirePermission("visitations:create"), async (request, response) => {
+  const primaryUnit = await getPrimaryOrganizationUnit(request.user.id);
+  if (!primaryUnit) {
+    return response.status(403).json({
+      error: "Ask an administrator to assign your primary organization unit before uploading visitation proofs."
+    });
+  }
   const requestedDate = request.body?.date;
   const visitDate = requestedDate || new Date().toISOString().slice(0, 10);
   const clientName = (typeof request.body?.clientName === "string" ? request.body.clientName.trim() : "") || "Proof upload";
-  const branchName = typeof request.body?.branch === "string" ? request.body.branch.trim() : "";
+  const branchName = primaryUnit.name;
   const contactPerson = typeof request.body?.contactPerson === "string" ? request.body.contactPerson.trim() : "";
   const location = typeof request.body?.location === "string" ? request.body.location.trim() : "";
   const notes = typeof request.body?.notes === "string" ? request.body.notes.trim() : "";
   const uploadInputs = Array.isArray(request.body?.attachments) ? request.body.attachments.slice(0, MAX_VISITATION_FILES) : [];
   if (!validDate(visitDate)) return response.status(400).json({ error: "Enter a valid visit date." });
   if (clientName.length > 160) return response.status(400).json({ error: "Client name must be 160 characters or fewer." });
-  if (branchName.length > 80) return response.status(400).json({ error: "Branch name must be 80 characters or fewer." });
+  if (branchName.length > 80) return response.status(400).json({ error: "Organization unit name must be 80 characters or fewer." });
   if (contactPerson.length > 160 || location.length > 200 || notes.length > 2000) {
     return response.status(400).json({ error: "One or more visit details are too long." });
   }
   if (!uploadInputs.length) return response.status(400).json({ error: "Upload at least one proof image." });
-  const branch = await database.prepare(
-    "SELECT name FROM client_visitation_branches WHERE name = ? COLLATE NOCASE AND active = 1"
-  ).get(branchName);
-  if (branchName && !branch) return response.status(400).json({ error: "Choose a valid branch." });
   const attachments = [];
   try {
     for (const input of uploadInputs) {
@@ -1826,15 +1940,18 @@ app.post("/api/visitations", requirePermission("visitations:create"), async (req
         input?.uploadToken, input?.fileId, request.user.id
       ));
     }
+    if (attachments.some((attachment) => attachment.organizationUnitId !== primaryUnit.id)) {
+      throw imageInputError("Your primary organization unit changed during upload. Please upload the proof images again.", 403);
+    }
     const visitationResult = await database.prepare(`
       INSERT INTO client_visitations (
         visit_date, client_name, branch, contact_person, location, notes,
-        created_by, created_by_name
+        created_by, organization_unit_id, created_by_name
       )
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
     `).run(
       visitDate, clientName, branchName || "General", contactPerson, location, notes,
-      request.user.id, request.user.displayName
+      request.user.id, primaryUnit.id, request.user.displayName
     );
     const visitationId = Number(visitationResult.lastInsertRowid);
     for (const attachment of attachments) {
@@ -1871,12 +1988,16 @@ app.get("/api/visitations/:id/attachments/:attachmentId", requireAuth, async (re
     return response.status(400).json({ error: "Select a valid visitation image." });
   }
   const row = await database.prepare(`
-    SELECT v.id, v.created_by, a.file_id, a.drive_id, a.name, a.mime_type, a.account_email
+    SELECT v.id, v.created_by, v.organization_unit_id, a.file_id, a.drive_id,
+      a.name, a.mime_type, a.account_email
     FROM client_visitations v
     JOIN client_visitation_attachments a ON a.visitation_id = v.id AND a.id = ?
     WHERE v.id = ?
   `).get(attachmentId, visitationId);
   if (!row) return response.status(404).json({ error: "Visitation image not found." });
+  if (!await userCanAccessOrganizationUnit(request.user.id, row.organization_unit_id)) {
+    return response.status(403).json({ error: "This visitation proof is outside your organization scope." });
+  }
   const canRead = request.user.permissions.includes("visitations:read_all") ||
     (request.user.permissions.includes("visitations:read_own") && row.created_by === request.user.id);
   if (!canRead) return response.status(403).json({ error: "Your user group cannot view this visitation image." });
@@ -1908,9 +2029,12 @@ app.delete("/api/visitations/:id", requireAuth, async (request, response) => {
     return response.status(400).json({ error: "Select a valid visitation record." });
   }
   const visitation = await database.prepare(
-    "SELECT id, created_by FROM client_visitations WHERE id = ?"
+    "SELECT id, created_by, organization_unit_id FROM client_visitations WHERE id = ?"
   ).get(visitationId);
   if (!visitation) return response.status(404).json({ error: "Visitation record not found." });
+  if (!await userCanAccessOrganizationUnit(request.user.id, visitation.organization_unit_id)) {
+    return response.status(403).json({ error: "This visitation proof is outside your organization scope." });
+  }
   const permission = visitation.created_by === request.user.id ? "visitations:delete_own" : "visitations:delete_all";
   if (!request.user.permissions.includes(permission)) {
     return response.status(403).json({ error: "Your user group cannot delete this visitation record." });
@@ -2111,6 +2235,7 @@ app.get("/api/receipts", requireAuth, async (request, response) => {
     hasAttachment: Boolean(row.onedrive_file_id),
     attachmentName: row.attachment_name,
     attachmentType: row.attachment_type,
+    organizationUnitName: row.organization_unit_name,
     createdBy: row.created_by,
     creatorName: row.creator_name,
     createdAt: row.created_at,
@@ -2121,6 +2246,12 @@ app.get("/api/receipts", requireAuth, async (request, response) => {
 });
 
 app.post("/api/receipts", requirePermission("receipts:create"), async (request, response) => {
+  const primaryUnit = await getPrimaryOrganizationUnit(request.user.id);
+  if (!primaryUnit) {
+    return response.status(403).json({
+      error: "Ask an administrator to assign your primary organization unit before creating receipts."
+    });
+  }
   const { date, siOrNumber, amount } = request.body || {};
   const amountNumber = typeof amount === "number" ? amount : Number(amount);
   if (!validDate(date)) return response.status(400).json({ error: "Enter a valid receipt date." });
@@ -2147,19 +2278,20 @@ app.post("/api/receipts", requirePermission("receipts:create"), async (request, 
     const result = await database.prepare(`
       INSERT INTO receipts (
         receipt_date, si_or_number, particulars, particulars_category, particulars_detail,
-        amount_cents, custom_values, created_by, created_by_name, image_url, onedrive_file_id,
+        amount_cents, custom_values, created_by, organization_unit_id, created_by_name, image_url, onedrive_file_id,
         onedrive_account_email, attachment_name, attachment_type
       )
       VALUES (
         @date, @si_or_number, @particulars, @particulars_category, @particulars_detail,
-        @amount_cents, @custom_values, @created_by, @created_by_name, @image_url, @onedrive_file_id,
+        @amount_cents, @custom_values, @created_by, @organization_unit_id, @created_by_name, @image_url, @onedrive_file_id,
         @onedrive_account_email, @attachment_name, @attachment_type
       )
     `).run({
       date, si_or_number: siOrNumber.trim(), particulars: particularsResult.particulars,
       particulars_category: particularsResult.category, particulars_detail: particularsResult.detail,
       amount_cents: Math.round(amountNumber * 100), custom_values: JSON.stringify(customResult.values),
-      created_by: request.user.id, created_by_name: request.user.displayName,
+      created_by: request.user.id, organization_unit_id: primaryUnit.id,
+      created_by_name: request.user.displayName,
       image_url: uploadedImage?.webUrl || null,
       onedrive_file_id: uploadedImage?.fileId || null,
       onedrive_account_email: uploadedImage?.accountEmail || null,
@@ -2187,10 +2319,15 @@ app.get("/api/receipts/:id/image", requireAuth, async (request, response) => {
   const id = Number(request.params.id);
   if (!Number.isSafeInteger(id) || id <= 0) return response.status(400).json({error:"Select a valid receipt."});
   const receipt = await database.prepare(`
-    SELECT id, created_by, onedrive_file_id, onedrive_account_email, attachment_name, attachment_type
+    SELECT id, created_by, organization_unit_id, onedrive_file_id, onedrive_account_email,
+      attachment_name, attachment_type
     FROM receipts WHERE id = ?
   `).get(id);
-  if (!receipt?.onedrive_file_id) return response.status(404).json({error:"No attachment is attached to this receipt."});
+  if (!receipt) return response.status(404).json({error:"Receipt not found."});
+  if (!await userCanAccessOrganizationUnit(request.user.id, receipt.organization_unit_id)) {
+    return response.status(403).json({error:"This receipt is outside your organization scope."});
+  }
+  if (!receipt.onedrive_file_id) return response.status(404).json({error:"No attachment is attached to this receipt."});
   if (!userCan("receipts:read_own", receipt, request.user)) {
     return response.status(403).json({error:"Your user group cannot view this receipt attachment."});
   }
@@ -2225,10 +2362,13 @@ app.put("/api/receipts/:id", requireAuth, async (request, response) => {
   if (!Number.isSafeInteger(receiptId) || receiptId <= 0) return response.status(400).json({ error: "Select a valid receipt." });
   const receipt = await database.prepare(`
     SELECT id, created_by, image_url, onedrive_file_id, onedrive_account_email,
-      attachment_name, attachment_type, particulars_category
+      attachment_name, attachment_type, particulars_category, organization_unit_id
     FROM receipts WHERE id = ?
   `).get(receiptId);
   if (!receipt) return response.status(404).json({ error: "Receipt not found." });
+  if (!await userCanAccessOrganizationUnit(request.user.id, receipt.organization_unit_id)) {
+    return response.status(403).json({error:"This receipt is outside your organization scope."});
+  }
   if (!userCan("receipts:edit_own", receipt, request.user)) {
     return response.status(403).json({ error: "Your user group cannot edit this receipt." });
   }
@@ -2321,10 +2461,13 @@ app.delete("/api/receipts/:id", requireAuth, async (request, response) => {
   const receiptId = Number(request.params.id);
   if (!Number.isSafeInteger(receiptId) || receiptId <= 0) return response.status(400).json({ error: "Select a valid receipt." });
   const receipt = await database.prepare(`
-    SELECT id, created_by, onedrive_file_id, onedrive_account_email
+    SELECT id, created_by, organization_unit_id, onedrive_file_id, onedrive_account_email
     FROM receipts WHERE id = ?
   `).get(receiptId);
   if (!receipt) return response.status(404).json({ error: "Receipt not found." });
+  if (!await userCanAccessOrganizationUnit(request.user.id, receipt.organization_unit_id)) {
+    return response.status(403).json({error:"This receipt is outside your organization scope."});
+  }
   if (!userCan("receipts:delete_own", receipt, request.user)) {
     return response.status(403).json({ error: "Your user group cannot delete this receipt." });
   }
@@ -2342,6 +2485,223 @@ app.delete("/api/receipts/:id", requireAuth, async (request, response) => {
 });
 
 app.get("/api/admin/permissions", requirePermission("groups:manage"), (_request, response) => response.json({ permissions }));
+
+app.get("/api/admin/organization", requirePermission("users:manage"), async (_request, response) => {
+  const units = (await database.prepare(`
+    SELECT id, name, unit_type, parent_id
+    FROM organization_units
+    ORDER BY CASE unit_type WHEN 'head_office' THEN 0 WHEN 'area' THEN 1 ELSE 2 END,
+      parent_id, name COLLATE NOCASE
+  `).all()).map((unit) => ({
+    id: Number(unit.id),
+    name: unit.name,
+    type: unit.unit_type,
+    parentId: unit.parent_id === null ? null : Number(unit.parent_id)
+  }));
+  const userRows = await database.prepare(`
+    SELECT u.id AS user_id, u.display_name, u.username, g.name AS group_name,
+      user_organization_units.organization_unit_id, user_organization_units.is_primary
+    FROM users u
+    JOIN groups g ON g.id = u.group_id
+    LEFT JOIN user_organization_units ON user_organization_units.user_id = u.id
+    ORDER BY u.display_name COLLATE NOCASE, user_organization_units.organization_unit_id
+  `).all();
+  const usersById = new Map();
+  for (const row of userRows) {
+    let user = usersById.get(Number(row.user_id));
+    if (!user) {
+      user = {
+        id: Number(row.user_id),
+        displayName: row.display_name,
+        username: row.username,
+        groupName: row.group_name,
+        unitIds: [],
+        primaryUnitId: null
+      };
+      usersById.set(user.id, user);
+    }
+    if (row.organization_unit_id !== null) {
+      const unitId = Number(row.organization_unit_id);
+      user.unitIds.push(unitId);
+      if (row.is_primary) user.primaryUnitId = unitId;
+    }
+  }
+  response.json({ units, users: [...usersById.values()] });
+});
+
+app.post("/api/admin/organization/units", requirePermission("users:manage"), async (request, response) => {
+  const name = typeof request.body?.name === "string" ? request.body.name.trim() : "";
+  const type = request.body?.type;
+  const parentId = Number(request.body?.parentId);
+  if (!name || name.length > 80) {
+    return response.status(400).json({ error: "Organization unit names must be 1–80 characters." });
+  }
+  if (!["area", "branch"].includes(type)) {
+    return response.status(400).json({ error: "Organization units must be an area or branch." });
+  }
+  if (!Number.isSafeInteger(parentId) || parentId <= 0) {
+    return response.status(400).json({ error: "Choose a valid parent organization unit." });
+  }
+  const parent = await database.prepare(
+    "SELECT id, unit_type FROM organization_units WHERE id = ?"
+  ).get(parentId);
+  const expectedParentType = type === "area" ? "head_office" : "area";
+  if (!parent || parent.unit_type !== expectedParentType) {
+    return response.status(400).json({
+      error: type === "area" ? "Areas must be under Head Office." : "Branches must be under an area."
+    });
+  }
+  const duplicate = await database.prepare(`
+    SELECT id FROM organization_units
+    WHERE parent_id = ? AND name = ? COLLATE NOCASE
+  `).get(parentId, name);
+  if (duplicate) return response.status(409).json({ error: "A unit with this name already exists under that parent." });
+  try {
+    const result = await database.prepare(`
+      INSERT INTO organization_units (name, unit_type, parent_id)
+      VALUES (?, ?, ?)
+    `).run(name, type, parentId);
+    response.status(201).json({ id: Number(result.lastInsertRowid) });
+  } catch (error) {
+    if (error.code === "SQLITE_CONSTRAINT_UNIQUE" || error.code === "23505") {
+      return response.status(409).json({ error: "A unit with this name already exists under that parent." });
+    }
+    throw error;
+  }
+});
+
+app.patch("/api/admin/organization/units/:id", requirePermission("users:manage"), async (request, response) => {
+  const unitId = Number(request.params.id);
+  const name = typeof request.body?.name === "string" ? request.body.name.trim() : "";
+  if (!Number.isSafeInteger(unitId) || unitId <= 0) {
+    return response.status(400).json({ error: "Select a valid organization unit." });
+  }
+  if (!name || name.length > 80) {
+    return response.status(400).json({ error: "Organization unit names must be 1–80 characters." });
+  }
+  const unit = await database.prepare(
+    "SELECT id, unit_type, parent_id FROM organization_units WHERE id = ?"
+  ).get(unitId);
+  if (!unit || unit.unit_type === "head_office") {
+    return response.status(404).json({ error: "This organization unit cannot be renamed." });
+  }
+  const duplicate = await database.prepare(`
+    SELECT id FROM organization_units
+    WHERE parent_id = ? AND name = ? COLLATE NOCASE AND id <> ?
+  `).get(unit.parent_id, name, unitId);
+  if (duplicate) return response.status(409).json({ error: "A unit with this name already exists under that parent." });
+  try {
+    await database.prepare("UPDATE organization_units SET name = ? WHERE id = ?").run(name, unitId);
+    response.json({ updated: true });
+  } catch (error) {
+    if (error.code === "SQLITE_CONSTRAINT_UNIQUE" || error.code === "23505") {
+      return response.status(409).json({ error: "A unit with this name already exists under that parent." });
+    }
+    throw error;
+  }
+});
+
+app.delete("/api/admin/organization/units/:id", requirePermission("users:manage"), async (request, response) => {
+  const unitId = Number(request.params.id);
+  if (!Number.isSafeInteger(unitId) || unitId <= 0) {
+    return response.status(400).json({ error: "Select a valid organization unit." });
+  }
+  const unit = await database.prepare(
+    "SELECT id, unit_type FROM organization_units WHERE id = ?"
+  ).get(unitId);
+  if (!unit || unit.unit_type === "head_office") {
+    return response.status(404).json({ error: "Head Office cannot be removed." });
+  }
+  const hasChildren = await database.prepare(
+    "SELECT id FROM organization_units WHERE parent_id = ? LIMIT 1"
+  ).get(unitId);
+  const hasMembers = await database.prepare(
+    "SELECT user_id FROM user_organization_units WHERE organization_unit_id = ? LIMIT 1"
+  ).get(unitId);
+  const hasReceipts = await database.prepare(
+    "SELECT id FROM receipts WHERE organization_unit_id = ? LIMIT 1"
+  ).get(unitId);
+  const hasVisitations = await database.prepare(
+    "SELECT id FROM client_visitations WHERE organization_unit_id = ? LIMIT 1"
+  ).get(unitId);
+  if (hasChildren || hasMembers || hasReceipts || hasVisitations) {
+    return response.status(409).json({
+      error: "This unit still has child units, assigned users, or records. Reassign or remove those first."
+    });
+  }
+  await database.prepare("DELETE FROM organization_units WHERE id = ?").run(unitId);
+  response.json({ deleted: true });
+});
+
+app.put("/api/admin/organization/users/:id/units", requirePermission("users:manage"), async (request, response) => {
+  const userId = Number(request.params.id);
+  const unitIds = request.body?.unitIds;
+  const primaryUnitId = Number(request.body?.primaryUnitId);
+  if (!Number.isSafeInteger(userId) || userId <= 0) {
+    return response.status(400).json({ error: "Select a valid user." });
+  }
+  if (!await database.prepare("SELECT id FROM users WHERE id = ?").get(userId)) {
+    return response.status(404).json({ error: "User not found." });
+  }
+  if (!Array.isArray(unitIds) || unitIds.length < 1 || unitIds.length > 100 ||
+      unitIds.some((id) => !Number.isSafeInteger(id) || id <= 0) ||
+      new Set(unitIds).size !== unitIds.length ||
+      !Number.isSafeInteger(primaryUnitId) || !unitIds.includes(primaryUnitId)) {
+    return response.status(400).json({
+      error: "Assign at least one valid organization unit and select one of them as primary."
+    });
+  }
+  const placeholders = unitIds.map(() => "?").join(", ");
+  const validUnits = await database.prepare(
+    `SELECT id FROM organization_units WHERE id IN (${placeholders})`
+  ).all(...unitIds);
+  if (validUnits.length !== unitIds.length) {
+    return response.status(400).json({ error: "One or more selected organization units no longer exist." });
+  }
+  const deleteUnselectedSql = `
+    DELETE FROM user_organization_units
+    WHERE user_id = ? AND organization_unit_id NOT IN (${placeholders})
+  `;
+  if (database.remote) {
+    await database.transaction(async (transaction) => {
+      await transaction.query(
+        "UPDATE user_organization_units SET is_primary = 0 WHERE user_id = ?",
+        [userId]
+      );
+      for (const unitId of unitIds) {
+        await transaction.query(`
+          INSERT INTO user_organization_units (user_id, organization_unit_id, is_primary)
+          VALUES (?, ?, 0)
+          ON CONFLICT (user_id, organization_unit_id) DO NOTHING
+        `, [userId, unitId]);
+      }
+      await transaction.query(deleteUnselectedSql, [userId, ...unitIds]);
+      await transaction.query(`
+        UPDATE user_organization_units SET is_primary = 1
+        WHERE user_id = ? AND organization_unit_id = ?
+      `, [userId, primaryUnitId]);
+    });
+  } else {
+    await database.transaction(() => {
+      database.prepare(
+        "UPDATE user_organization_units SET is_primary = 0 WHERE user_id = ?"
+      ).run(userId);
+      for (const unitId of unitIds) {
+        database.prepare(`
+          INSERT INTO user_organization_units (user_id, organization_unit_id, is_primary)
+          VALUES (?, ?, 0)
+          ON CONFLICT (user_id, organization_unit_id) DO NOTHING
+        `).run(userId, unitId);
+      }
+      database.prepare(deleteUnselectedSql).run(userId, ...unitIds);
+      database.prepare(`
+        UPDATE user_organization_units SET is_primary = 1
+        WHERE user_id = ? AND organization_unit_id = ?
+      `).run(userId, primaryUnitId);
+    });
+  }
+  response.json({ updated: true });
+});
 
 app.get("/api/admin/users", requirePermission("users:manage"), async (_request, response) => {
   const users = (await database.prepare(`

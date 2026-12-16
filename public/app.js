@@ -48,7 +48,7 @@ const appState = {
   module: "receipts",
   workspaceView: "module",
   visitations: [],
-  visitationBranches: []
+  organization: { units: [], users: [] }
 };
 
 function localDateString(date = new Date()) {
@@ -294,7 +294,8 @@ function renderReceipts(receipts) {
       makeElement("span", "receipt-date", dateFormatter.format(new Date(`${receipt.date}T00:00:00Z`)))
     );
     const particulars = makeElement("div", "receipt-particulars", receipt.particulars);
-    const meta = makeElement("div", "receipt-particulars receipt-owner", `Entered by ${receipt.creatorName || "former user"}`);
+    const unitLabel = receipt.organizationUnitName ? ` · ${receipt.organizationUnitName}` : "";
+    const meta = makeElement("div", "receipt-particulars receipt-owner", `Entered by ${receipt.creatorName || "former user"}${unitLabel}`);
     main.append(number, particulars, meta);
     const detail = makeElement("div", "receipt-side");
     detail.append(makeElement("div", "receipt-amount", pesoFormatter.format(receipt.amount)));
@@ -936,7 +937,7 @@ async function loadWorkspaceData() {
   renderExportFilters();
 
   const adminRequests = [];
-  if (userHas("users:manage")) adminRequests.push(loadUsers());
+  if (userHas("users:manage")) adminRequests.push(loadUsers(), loadAdminOrganization());
   if (userHas("groups:manage")) adminRequests.push(loadGroups());
   if (userHas("fields:manage")) adminRequests.push(loadAdminFields());
   if (userHas("particulars:manage")) adminRequests.push(loadAdminParticulars());
@@ -1015,6 +1016,7 @@ function showAdminPanes() {
   if (userHas("fields:manage")) visibleModules.push("fields");
   if (userHas("particulars:manage")) visibleModules.push("particulars");
   if (userHas("users:manage")) visibleModules.push("onedrive");
+  if (userHas("users:manage")) visibleModules.push("organization");
   if (userHas("visitations:settings_manage")) visibleModules.push("visitation");
   if (appState.adminModule && !visibleModules.includes(appState.adminModule)) appState.adminModule = null;
   document.querySelector("#admin-module-home").hidden = Boolean(appState.adminModule);
@@ -1038,49 +1040,19 @@ document.querySelectorAll("[data-admin-open]").forEach((button) => {
     appState.adminModule = button.dataset.adminOpen;
     showAdminPanes();
     if (button.dataset.adminOpen === "visitation") loadAdminVisitationSettings();
+    if (button.dataset.adminOpen === "organization") loadAdminOrganization();
   });
 });
 
 async function loadAdminVisitationSettings() {
   try {
-    const [settings, branchResponse] = await Promise.all([
-      api("/api/admin/visitations/settings"),
-      api("/api/visitations/branches")
-    ]);
+    const settings = await api("/api/admin/visitations/settings");
     document.querySelector("#visitation-share-url").value = settings.shareUrl || "";
     document.querySelector("#visitation-folder-status").textContent = settings.folderName
       ? `Resolved SharePoint folder: ${settings.folderName}`
       : settings.shareUrl ? "Link saved. A connected staff account will resolve the folder on first upload." : "";
-    renderAdminVisitationBranches(branchResponse.branches);
   } catch (error) {
     showMessage(document.querySelector("#visitation-folder-status"), error.message, true);
-  }
-}
-
-function renderAdminVisitationBranches(branches) {
-  appState.visitationBranches = branches;
-  const bodyElement = document.querySelector("#visitation-branches-table-body");
-  bodyElement.replaceChildren();
-  for (const branch of branches) {
-    const row = makeElement("tr");
-    row.append(makeElement("td", "", branch.name), makeElement("td", "", "Active"));
-    const actionCell = makeElement("td");
-    const removeButton = makeElement("button", "table-action danger", "Remove");
-    removeButton.type = "button";
-    removeButton.addEventListener("click", async () => {
-      if (!window.confirm(`Remove the "${branch.name}" branch from new visitation entries?`)) return;
-      removeButton.disabled = true;
-      try {
-        await api(`/api/visitations/branches/${branch.id}`, { method: "DELETE" });
-        await loadAdminVisitationSettings();
-      } catch (error) {
-        showMessage(document.querySelector("#visitation-branch-message"), error.message, true);
-        removeButton.disabled = false;
-      }
-    });
-    actionCell.append(removeButton);
-    row.append(actionCell);
-    bodyElement.append(row);
   }
 }
 
@@ -1103,33 +1075,214 @@ document.querySelector("#visitation-settings-form").addEventListener("submit", a
   }
 });
 
-document.querySelector("#visitation-branch-form").addEventListener("submit", async (event) => {
-  event.preventDefault();
-  const input = document.querySelector("#visitation-branch-name");
-  const button = event.currentTarget.querySelector("button[type=submit]");
-  button.disabled = true;
-  showMessage(document.querySelector("#visitation-branch-message"), "");
-  try {
-    await api("/api/visitations/branches", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ name: input.value })
-    });
-    input.value = "";
-    await loadAdminVisitationSettings();
-    showMessage(document.querySelector("#visitation-branch-message"), "Branch added.");
-  } catch (error) {
-    showMessage(document.querySelector("#visitation-branch-message"), error.message, true);
-  } finally {
-    button.disabled = false;
-  }
-});
 
 document.querySelectorAll("[data-admin-home]").forEach((button) => {
   button.addEventListener("click", () => {
     appState.adminModule = null;
     showAdminPanes();
   });
+});
+
+function organizationUnitLabel(unit) {
+  const unitsById = new Map(appState.organization.units.map((item) => [item.id, item]));
+  const path = [];
+  let current = unit;
+  while (current) {
+    path.unshift(current.name);
+    current = current.parentId === null ? null : unitsById.get(current.parentId);
+  }
+  return path.join(" / ");
+}
+
+function renderOrganizationParentOptions() {
+  const type = document.querySelector("#organization-unit-type").value;
+  const parentType = type === "area" ? "head_office" : "area";
+  const options = appState.organization.units
+    .filter((unit) => unit.type === parentType)
+    .map((unit) => ({ label: organizationUnitLabel(unit), value: unit.id }));
+  fillSelect(document.querySelector("#organization-parent"), options, "Select a parent unit");
+}
+
+function renderOrganizationTree() {
+  const tree = document.querySelector("#organization-tree");
+  tree.replaceChildren();
+  const childrenByParent = new Map();
+  for (const unit of appState.organization.units) {
+    if (unit.parentId === null) continue;
+    const children = childrenByParent.get(unit.parentId) || [];
+    children.push(unit);
+    childrenByParent.set(unit.parentId, children);
+  }
+  const renderChildren = (parentId, container) => {
+    const children = childrenByParent.get(parentId) || [];
+    for (const unit of children) {
+      const node = makeElement("div", `organization-tree-node organization-${unit.type}`);
+      const row = makeElement("div", "organization-tree-row");
+      row.append(makeElement("span", "organization-unit-type", unit.type === "area" ? "Area" : "Branch"));
+      row.append(makeElement("strong", "", unit.name));
+      const actions = makeElement("div", "organization-unit-actions");
+      const rename = makeElement("button", "table-action", "Rename");
+      rename.type = "button";
+      rename.addEventListener("click", async () => {
+        const name = window.prompt(`Rename ${unit.type}:`, unit.name);
+        if (name === null || !name.trim()) return;
+        try {
+          await api(`/api/admin/organization/units/${unit.id}`, {
+            method: "PATCH",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ name })
+          });
+          if (!await loadAdminOrganization()) return;
+          showMessage(document.querySelector("#organization-unit-message"), "Organization unit renamed.");
+        } catch (error) {
+          showMessage(document.querySelector("#organization-unit-message"), error.message, true);
+        }
+      });
+      const remove = makeElement("button", "table-action danger", "Remove");
+      remove.type = "button";
+      remove.addEventListener("click", async () => {
+        if (!window.confirm(`Remove "${unit.name}"? Units with assigned users or records cannot be removed.`)) return;
+        try {
+          await api(`/api/admin/organization/units/${unit.id}`, { method: "DELETE" });
+          if (!await loadAdminOrganization()) return;
+          showMessage(document.querySelector("#organization-unit-message"), "Organization unit removed.");
+        } catch (error) {
+          showMessage(document.querySelector("#organization-unit-message"), error.message, true);
+        }
+      });
+      actions.append(rename, remove);
+      row.append(actions);
+      node.append(row);
+      if (childrenByParent.has(unit.id)) {
+        const nested = makeElement("div", "organization-tree-children");
+        renderChildren(unit.id, nested);
+        node.append(nested);
+      }
+      container.append(node);
+    }
+  };
+  const headOffice = appState.organization.units.find((unit) => unit.type === "head_office");
+  if (!headOffice) {
+    tree.append(makeElement("p", "organization-empty", "Head Office is not available."));
+    return;
+  }
+  const root = makeElement("div", "organization-tree-root");
+  root.append(makeElement("strong", "", headOffice.name));
+  tree.append(root);
+  renderChildren(headOffice.id, tree);
+}
+
+function renderOrganizationPrimaryOptions(selectedId = "") {
+  const selectedIds = [...document.querySelectorAll("#organization-unit-list input:checked")]
+    .map((checkbox) => Number(checkbox.value));
+  const options = appState.organization.units
+    .filter((unit) => selectedIds.includes(unit.id))
+    .map((unit) => ({ label: organizationUnitLabel(unit), value: unit.id }));
+  const select = document.querySelector("#organization-primary-unit");
+  fillSelect(select, options, "Select primary unit");
+  if (options.some((option) => String(option.value) === String(selectedId))) {
+    select.value = String(selectedId);
+  } else if (options.length) {
+    select.value = String(options[0].value);
+  }
+}
+
+function renderOrganizationAssignments(userId) {
+  const user = appState.organization.users.find((item) => String(item.id) === String(userId));
+  const unitList = document.querySelector("#organization-unit-list");
+  unitList.replaceChildren();
+  for (const unit of appState.organization.units) {
+    const label = makeElement("label", "organization-unit-option");
+    const checkbox = makeElement("input");
+    checkbox.type = "checkbox";
+    checkbox.value = String(unit.id);
+    checkbox.checked = Boolean(user?.unitIds.includes(unit.id));
+    checkbox.addEventListener("change", () => {
+      renderOrganizationPrimaryOptions(document.querySelector("#organization-primary-unit").value);
+    });
+    label.append(checkbox, makeElement("span", "", organizationUnitLabel(unit)));
+    unitList.append(label);
+  }
+  renderOrganizationPrimaryOptions(user?.primaryUnitId ?? "");
+}
+
+function renderAdminOrganization() {
+  const userSelect = document.querySelector("#organization-user");
+  const selectedUserId = userSelect.value || String(appState.organization.users[0]?.id || "");
+  fillSelect(userSelect, appState.organization.users.map((user) => ({
+    label: `${user.displayName} · ${user.groupName}`,
+    value: user.id
+  })), "Select a user");
+  if (appState.organization.users.some((user) => String(user.id) === selectedUserId)) {
+    userSelect.value = selectedUserId;
+  }
+  renderOrganizationParentOptions();
+  renderOrganizationTree();
+  renderOrganizationAssignments(userSelect.value);
+}
+
+async function loadAdminOrganization() {
+  try {
+    appState.organization = await api("/api/admin/organization");
+    renderAdminOrganization();
+    return true;
+  } catch (error) {
+    showMessage(document.querySelector("#organization-assignment-message"), error.message, true);
+    return false;
+  }
+}
+
+document.querySelector("#organization-unit-type").addEventListener("change", renderOrganizationParentOptions);
+document.querySelector("#organization-user").addEventListener("change", (event) => {
+  renderOrganizationAssignments(event.currentTarget.value);
+});
+document.querySelector("#organization-unit-form").addEventListener("submit", async (event) => {
+  event.preventDefault();
+  const button = event.currentTarget.querySelector("button[type=submit]");
+  button.disabled = true;
+  showMessage(document.querySelector("#organization-unit-message"), "");
+  try {
+    await api("/api/admin/organization/units", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        name: document.querySelector("#organization-unit-name").value,
+        type: document.querySelector("#organization-unit-type").value,
+        parentId: Number(document.querySelector("#organization-parent").value)
+      })
+    });
+    document.querySelector("#organization-unit-name").value = "";
+    if (!await loadAdminOrganization()) return;
+    showMessage(document.querySelector("#organization-unit-message"), "Organization unit added.");
+  } catch (error) {
+    showMessage(document.querySelector("#organization-unit-message"), error.message, true);
+  } finally {
+    button.disabled = false;
+  }
+});
+document.querySelector("#organization-assignment-form").addEventListener("submit", async (event) => {
+  event.preventDefault();
+  const button = event.currentTarget.querySelector("button[type=submit]");
+  const unitIds = [...document.querySelectorAll("#organization-unit-list input:checked")]
+    .map((checkbox) => Number(checkbox.value));
+  button.disabled = true;
+  showMessage(document.querySelector("#organization-assignment-message"), "");
+  try {
+    await api(`/api/admin/organization/users/${document.querySelector("#organization-user").value}/units`, {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        unitIds,
+        primaryUnitId: Number(document.querySelector("#organization-primary-unit").value)
+      })
+    });
+    if (!await loadAdminOrganization()) return;
+    showMessage(document.querySelector("#organization-assignment-message"), "User organization assignments saved.");
+  } catch (error) {
+    showMessage(document.querySelector("#organization-assignment-message"), error.message, true);
+  } finally {
+    button.disabled = false;
+  }
 });
 
 async function loadUsers() {
