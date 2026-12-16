@@ -142,7 +142,7 @@ h1, h2 { font-family: Manrope, "Segoe UI", sans-serif; }
 .sidebar-nav-item.module-tab { display: flex; width: 100%; min-height: 46px; padding: 0 11px; border: 1px solid transparent; border-radius: 12px; color: #587168; background: transparent; text-align: left; box-shadow: none; }
 .sidebar-nav-item.module-tab:hover { color: var(--teal); background: #edf7f2; border-color: #d8e9df; }
 .sidebar-nav-item.module-tab.is-active { color: #fff; background: linear-gradient(135deg, #0f5a47, #148c69); border-color: transparent; box-shadow: 0 9px 18px rgba(15, 90, 71, .18); }
-.visitation-module { display: grid; grid-template-columns: minmax(320px, .82fr) minmax(0, 1.42fr); gap: 24px; align-items: start; }
+.visitation-module { display: grid; grid-template-columns: minmax(320px, .82fr) minmax(0, 1.42fr); gap: 24px; align-items: stretch; }
 .visitation-module[hidden], .module-tab[hidden] { display: none; }
 #receipt-module[hidden] { display: none; }
 .visitation-connection-status { margin: 5px 0 0; color: #27483d; font-size: 12px; font-weight: 600; }
