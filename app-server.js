@@ -875,7 +875,12 @@ async function resolveVisitationFolder(userId = null, accountEmail = null, { ver
     }
   }
   const sharePath = `/shares/${encodeURIComponent(encodeSharePointSharingUrl(settings.share_url))}/driveItem?$select=id,name,folder,parentReference,webUrl`;
-  const response = await visitationGraphRequest(sharePath, {}, userId, accountEmail);
+  const response = await visitationGraphRequest(
+    sharePath,
+    { headers: { Prefer: "redeemSharingLink" } },
+    userId,
+    accountEmail
+  );
   const item = await response.json().catch(() => ({}));
   if (!response.ok || !item.folder || typeof item.id !== "string" ||
       typeof item.parentReference?.driveId !== "string") {

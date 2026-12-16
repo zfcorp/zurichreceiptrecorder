@@ -1520,6 +1520,7 @@ test("organization assignments scope receipts and visitations and tag new receip
   const originalFolderFetch = global.fetch;
   const sharePointRequests = [];
   const visitationSessionUrl = "https://contoso.up.1drv.com/org-visitation-session";
+  let sharingLinkPreferHeader = null;
   let denyGeneralFolder = false;
   global.fetch = async (input, options = {}) => {
     const url = String(input);
@@ -1533,6 +1534,7 @@ test("organization assignments scope receipts and visitations and tag new receip
         return new Response(JSON.stringify({ error: { message: "Access denied" } }), { status: 403 });
       }
       if (url.includes("/shares/")) {
+        sharingLinkPreferHeader = new Headers(options.headers).get("Prefer");
         return new Response(JSON.stringify({
           id: "resolved-share-root",
           name: "Test folder",
@@ -1565,6 +1567,7 @@ test("organization assignments scope receipts and visitations and tag new receip
       type: "image/jpeg",
       size: 3
     }, readerCookie));
+    assert.equal(sharingLinkPreferHeader, "redeemSharingLink");
     assert.ok(sharePointRequests.some((url) => url.includes("/shares/")));
     assert.ok(sharePointRequests.some((url) => url.includes("/items/resolved-share-root:/General?")));
     assert.ok(!sharePointRequests.some((url) => url.includes("Head%20Office")));
