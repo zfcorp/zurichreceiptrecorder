@@ -1520,15 +1520,30 @@ test("organization assignments scope receipts and visitations and tag new receip
   const originalFolderFetch = global.fetch;
   const sharePointRequests = [];
   const visitationSessionUrl = "https://contoso.up.1drv.com/org-visitation-session";
+  let denyGeneralFolder = false;
   global.fetch = async (input, options = {}) => {
     const url = String(input);
     if (url.startsWith(baseUrl)) return originalFolderFetch(input, options);
     if (url.startsWith("https://graph.microsoft.com/v1.0/")) {
       sharePointRequests.push(url);
       if (url.includes("/items/org-share-root?$select=id,name,folder")) {
-        return new Response(JSON.stringify({ id: "org-share-root", name: "Test folder", folder: {} }), { status: 200 });
+        return new Response(JSON.stringify({ error: { message: "Access denied" } }), { status: 403 });
       }
-      if (url.includes("/items/org-share-root:/General?")) {
+      if (url.includes("/items/resolved-share-root?$select=id,name,folder")) {
+        return new Response(JSON.stringify({ error: { message: "Access denied" } }), { status: 403 });
+      }
+      if (url.includes("/shares/")) {
+        return new Response(JSON.stringify({
+          id: "resolved-share-root",
+          name: "Test folder",
+          folder: {},
+          parentReference: { driveId: "org-share-drive" }
+        }), { status: 200 });
+      }
+      if (url.includes("/items/resolved-share-root:/General?")) {
+        if (denyGeneralFolder) {
+          return new Response(JSON.stringify({ error: { message: "Access denied" } }), { status: 403 });
+        }
         return new Response(JSON.stringify({ id: "org-general-folder", name: "General", folder: {} }), { status: 200 });
       }
       if (url.includes("/items/org-general-folder:/Organization%20Reader?")) {
@@ -1550,7 +1565,8 @@ test("organization assignments scope receipts and visitations and tag new receip
       type: "image/jpeg",
       size: 3
     }, readerCookie));
-    assert.ok(sharePointRequests.some((url) => url.includes("/items/org-share-root:/General?")));
+    assert.ok(sharePointRequests.some((url) => url.includes("/shares/")));
+    assert.ok(sharePointRequests.some((url) => url.includes("/items/resolved-share-root:/General?")));
     assert.ok(!sharePointRequests.some((url) => url.includes("Head%20Office")));
     const cancelUpload = await fetch(`${baseUrl}/api/visitations/image-upload-sessions`, {
       method: "DELETE",
@@ -1558,6 +1574,14 @@ test("organization assignments scope receipts and visitations and tag new receip
       body: JSON.stringify({ uploadToken: uploadSession.uploadToken })
     });
     assert.equal(cancelUpload.status, 200);
+    denyGeneralFolder = true;
+    const deniedUploadSession = await post("/api/visitations/image-upload-sessions", {
+      name: "proof.jpg",
+      type: "image/jpeg",
+      size: 3
+    }, readerCookie);
+    assert.equal(deniedUploadSession.status, 403, await deniedUploadSession.clone().text());
+    assert.match((await deniedUploadSession.json()).error, /SharePoint folder "General" \(HTTP 403\): Access denied/);
   } finally {
     global.fetch = originalFolderFetch;
     await server.database.prepare(`

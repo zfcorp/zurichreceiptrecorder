@@ -866,16 +866,23 @@ async function resolveVisitationFolder(userId = null, accountEmail = null, { ver
       {}, userId, accountEmail
     );
     if (check.ok) return settings;
-    if (check.status !== 404) {
+    if (check.status !== 403 && check.status !== 404) {
       const result = await check.json().catch(() => ({}));
-      throw new Error(result.error?.message || "Could not access the configured SharePoint folder.");
+      throw imageInputError(
+        `Could not verify the configured SharePoint folder (HTTP ${check.status}): ${result.error?.message || "Microsoft rejected the request."}`,
+        check.status === 401 ? 403 : 502
+      );
     }
   }
   const sharePath = `/shares/${encodeURIComponent(encodeSharePointSharingUrl(settings.share_url))}/driveItem?$select=id,name,folder,parentReference,webUrl`;
   const response = await visitationGraphRequest(sharePath, {}, userId, accountEmail);
   const item = await response.json().catch(() => ({}));
-  if (!response.ok || !item.folder || typeof item.parentReference?.driveId !== "string") {
-    throw new Error(item.error?.message || "Could not resolve the configured SharePoint folder.");
+  if (!response.ok || !item.folder || typeof item.id !== "string" ||
+      typeof item.parentReference?.driveId !== "string") {
+    throw imageInputError(
+      `Could not resolve the configured SharePoint folder (HTTP ${response.status}): ${item.error?.message || "Microsoft did not return a valid folder."}`,
+      response.status === 403 ? 403 : response.status === 404 ? 404 : 502
+    );
   }
   const updated = {
     share_url: settings.share_url,
@@ -918,13 +925,20 @@ async function ensureDriveFolder(driveId, parentId, name, userId = null, account
       }, userId, accountEmail
     );
     if (created.status !== 409 && !created.ok) {
-      throw new Error(`Could not create the SharePoint folder "${name}": ${await created.text()}`);
+      const result = await created.json().catch(() => ({}));
+      throw imageInputError(
+        `Could not create the SharePoint folder "${name}" (HTTP ${created.status}): ${result.error?.message || "Microsoft rejected the request."}`,
+        created.status === 403 ? 403 : 502
+      );
     }
     check = created.status === 409 ? await visitationGraphRequest(checkPath, {}, userId, accountEmail) : created;
   }
   const folder = await check.json().catch(() => ({}));
   if (!check.ok || !folder.folder || typeof folder.id !== "string") {
-    throw new Error(folder.error?.message || `Could not access the SharePoint folder "${name}".`);
+    throw imageInputError(
+      `Could not access the SharePoint folder "${name}" (HTTP ${check.status}): ${folder.error?.message || "Microsoft did not return a valid folder."}`,
+      check.status === 403 ? 403 : 502
+    );
   }
   return folder.id;
 }
@@ -1014,7 +1028,10 @@ async function createVisitationUploadSession(request) {
   );
   const session = await sessionResponse.json().catch(() => ({}));
   if (!sessionResponse.ok || typeof session.uploadUrl !== "string") {
-    throw new Error(session.error?.message || "Could not start a SharePoint image upload.");
+    throw imageInputError(
+      `Could not start the SharePoint upload session (HTTP ${sessionResponse.status}): ${session.error?.message || "Microsoft did not return an upload URL."}`,
+      sessionResponse.status === 403 ? 403 : 502
+    );
   }
   const expiresAt = Date.parse(session.expirationDateTime);
   if (!Number.isSafeInteger(expiresAt) || expiresAt <= Date.now()) {
@@ -1126,7 +1143,9 @@ async function uploadVisitationImageChunk(request, response) {
     });
     const result = await upload.json().catch(() => ({}));
     if (!upload.ok && upload.status !== 202) {
-      return response.status(502).json({ error: result.error?.message || "SharePoint could not accept the image upload chunk." });
+      return response.status(upload.status === 403 ? 403 : 502).json({
+        error: `SharePoint rejected the image upload chunk (HTTP ${upload.status}): ${result.error?.message || "Microsoft rejected the upload."}`
+      });
     }
     response.json({
       complete: upload.status !== 202 && typeof result.id === "string",
