@@ -1,4 +1,7 @@
 const body = document.body;
+const workspaceFrame = document.querySelector(".workspace-frame");
+const workspaceSidebar = document.querySelector("#workspace-sidebar");
+const sidebarToggle = document.querySelector("#sidebar-toggle");
 const loginScreen = document.querySelector("#login-screen");
 const loginForm = document.querySelector("#login-form");
 const loginPassword = document.querySelector("#login-password");
@@ -54,6 +57,24 @@ const appState = {
   visitationFilters: { areas: [], branches: [] },
   organization: { units: [], users: [] }
 };
+
+const mobileNavigationMedia = window.matchMedia("(max-width: 760px)");
+
+function setSidebarExpanded(expanded) {
+  if (!expanded && workspaceSidebar.contains(document.activeElement)) sidebarToggle.focus();
+  workspaceFrame.classList.toggle("sidebar-collapsed", !expanded);
+  sidebarToggle.setAttribute("aria-expanded", String(expanded));
+  sidebarToggle.setAttribute("aria-label", expanded ? "Hide workspace navigation" : "Show workspace navigation");
+  sidebarToggle.title = expanded ? "Hide workspace navigation" : "Show workspace navigation";
+}
+
+setSidebarExpanded(!mobileNavigationMedia.matches);
+sidebarToggle.addEventListener("click", () => {
+  setSidebarExpanded(sidebarToggle.getAttribute("aria-expanded") !== "true");
+});
+mobileNavigationMedia.addEventListener("change", (event) => {
+  if (event.matches) setSidebarExpanded(false);
+});
 
 function localDateString(date = new Date()) {
   const localDate = new Date(date.getTime() - date.getTimezoneOffset() * 60_000);
@@ -174,6 +195,7 @@ document.querySelectorAll(".module-tab").forEach((tab) => {
   tab.addEventListener("click", async () => {
     appState.module = tab.dataset.module;
     showModule();
+    if (mobileNavigationMedia.matches) setSidebarExpanded(false);
     if (appState.module === "visitation") await loadVisitationData();
   });
 });
@@ -184,6 +206,7 @@ document.querySelector("#sidebar-admin-link").addEventListener("click", () => {
   appState.workspaceView = "admin";
   showAdminPanes();
   showWorkspaceView();
+  if (mobileNavigationMedia.matches) setSidebarExpanded(false);
 });
 
 function makeElement(tag, className, text) {
