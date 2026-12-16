@@ -1998,14 +1998,14 @@ app.post("/api/auth/login", loginLimiter, async (request, response) => {
   const expiry = Date.now() + 8 * 60 * 60 * 1000;
   const sessionValue = `${row.id}.${expiry}.${row.session_version}.${signSession(row.id, expiry, row.session_version)}`;
   response.setHeader("Set-Cookie", [
-    `${sessionCookie}=${sessionValue}; Max-Age=28800; Path=/; HttpOnly; SameSite=Strict${isProduction ? "; Secure" : ""}`
+    `${sessionCookie}=${sessionValue}; Max-Age=28800; Path=/; HttpOnly; SameSite=Lax${isProduction ? "; Secure" : ""}`
   ]);
   response.json({ user: safeUser(await findUserById(row.id)) });
 });
 
 app.post("/api/auth/logout", (_request, response) => {
   response.setHeader("Set-Cookie", [
-    `${sessionCookie}=; Max-Age=0; Path=/; HttpOnly; SameSite=Strict${isProduction ? "; Secure" : ""}`
+    `${sessionCookie}=; Max-Age=0; Path=/; HttpOnly; SameSite=Lax${isProduction ? "; Secure" : ""}`
   ]);
   response.json({ authenticated: false });
 });
@@ -2032,7 +2032,7 @@ app.post("/api/auth/change-password", requireAuth, async (request, response) => 
     WHERE id = ?
   `).run(credentials.salt, credentials.hash, request.user.id);
   response.setHeader("Set-Cookie", [
-    `${sessionCookie}=; Max-Age=0; Path=/; HttpOnly; SameSite=Strict${isProduction ? "; Secure" : ""}`
+    `${sessionCookie}=; Max-Age=0; Path=/; HttpOnly; SameSite=Lax${isProduction ? "; Secure" : ""}`
   ]);
   response.json({ updated: true, username: request.user.username });
 });
@@ -2587,7 +2587,7 @@ app.put("/api/admin/users/:id", requirePermission("users:manage"), async (reques
     });
     if (credentials && userId === request.user.id) {
       response.setHeader("Set-Cookie", [
-        `${sessionCookie}=; Max-Age=0; Path=/; HttpOnly; SameSite=Strict${isProduction ? "; Secure" : ""}`
+        `${sessionCookie}=; Max-Age=0; Path=/; HttpOnly; SameSite=Lax${isProduction ? "; Secure" : ""}`
       ]);
     }
     response.json({ updated: true, signedOut: Boolean(credentials && userId === request.user.id) });

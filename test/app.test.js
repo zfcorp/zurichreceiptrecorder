@@ -73,6 +73,28 @@ test("homepage redirects to the static app shell", async () => {
   assert.match(html, /id="receipt-image"[^>]*required/);
 });
 
+test("session cookie is available for Microsoft OAuth callback redirects", async () => {
+  const response = await post("/api/auth/login", {
+    username: "admin",
+    password: process.env.ACCOUNTING_PASSWORD
+  });
+  assert.equal(response.status, 200);
+  const setCookie = response.headers.get("set-cookie");
+  assert.match(setCookie, /SameSite=Lax/);
+
+  const cookie = setCookie.split(";")[0];
+  const connection = await fetch(`${baseUrl}/api/visitation/connect`, {
+    headers: { cookie },
+    redirect: "manual"
+  });
+  assert.equal(connection.status, 302);
+  const loginUrl = new URL(connection.headers.get("location"));
+  assert.equal(
+    new URL(loginUrl.searchParams.get("redirect_uri")).pathname,
+    "/api/visitation/microsoft/callback"
+  );
+});
+
 after(async () => {
   if (server.httpServer) {
     server.httpServer.closeAllConnections();
