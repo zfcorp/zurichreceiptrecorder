@@ -688,26 +688,23 @@ function renderVisitations(visitations) {
     const main = makeElement("div", "receipt-main");
     const heading = makeElement("div", "receipt-number");
     const isProofUpload = visit.clientName === "Proof upload";
-    const hasVisitDetails = visit.clientName !== "Proof upload" ||
-      (visit.branch && visit.branch !== "General") || visit.contactPerson || visit.location || visit.notes;
-    heading.append(
-      makeElement("span", "", isProofUpload ? "Proof uploaded" : visit.clientName),
-      makeElement("span", "receipt-date", isProofUpload
-        ? `Date & time: ${formatVisitationDateTime(visit.createdAt)}`
-        : formatVisitationDate(visit.date))
-    );
+    if (isProofUpload) {
+      heading.append(makeElement("span", "receipt-date", `Date & time: ${formatVisitationDateTime(visit.createdAt)}`));
+    } else {
+      heading.append(
+        makeElement("span", "", visit.clientName),
+        makeElement("span", "receipt-date", formatVisitationDate(visit.date))
+      );
+    }
     main.append(heading);
     main.append(makeElement("div", "receipt-owner", `Uploaded by: ${visit.creatorName || "former user"}`));
-    if (hasVisitDetails) {
-      main.append(
-        makeElement("div", "receipt-particulars", `Assigned Area/Branch: ${visit.branch || "General"}`),
-        makeElement("div", "receipt-owner", [
-          visit.contactPerson ? `Contact: ${visit.contactPerson}` : null,
-          visit.location ? `Location: ${visit.location}` : null
-        ].filter(Boolean).join(" · ") || "No additional contact details")
-      );
-      if (visit.notes) main.append(makeElement("div", "visitation-notes", visit.notes));
-    }
+    main.append(makeElement("div", "receipt-particulars", `Assigned Area/Branch: ${visit.branch || "General"}`));
+    const contactDetails = [
+      visit.contactPerson ? `Contact: ${visit.contactPerson}` : null,
+      visit.location ? `Location: ${visit.location}` : null
+    ].filter(Boolean);
+    if (contactDetails.length) main.append(makeElement("div", "receipt-owner", contactDetails.join(" · ")));
+    if (visit.notes) main.append(makeElement("div", "visitation-notes", visit.notes));
     const side = makeElement("div", "receipt-side");
     const actions = makeElement("div", "receipt-actions");
     if (visit.canDelete) {
@@ -720,6 +717,10 @@ function renderVisitations(visitations) {
     item.append(main, side);
     const imageGrid = makeElement("div", "visitation-image-grid");
     for (const attachment of visit.attachments) {
+      const attachmentItem = makeElement("div", "visitation-attachment");
+      const attachmentTitle = makeElement("a", "visitation-attachment-title", attachment.name);
+      attachmentTitle.href = attachment.path;
+      attachmentItem.append(attachmentTitle);
       if (attachment.mimeType?.startsWith("image/")) {
         const link = makeElement("a", "receipt-image-link");
         link.href = attachment.path;
@@ -730,13 +731,10 @@ function renderVisitations(visitations) {
         image.addEventListener("error", () => {
           link.replaceChildren(makeElement("span", "visitation-image-fallback", `Open image: ${attachment.name}`));
         }, { once: true });
-        link.append(image, makeElement("span", "visitation-attachment-name", `Filename: ${attachment.name}`));
-        imageGrid.append(link);
-      } else {
-        const fileLink = makeElement("a", "receipt-file-link", `Filename: ${attachment.name}`);
-        fileLink.href = attachment.path;
-        imageGrid.append(fileLink);
+        link.append(image);
+        attachmentItem.append(link);
       }
+      imageGrid.append(attachmentItem);
     }
     item.append(imageGrid);
     fragment.append(item);
