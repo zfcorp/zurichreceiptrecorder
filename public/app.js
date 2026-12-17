@@ -2,7 +2,10 @@ const body = document.body;
 const workspaceFrame = document.querySelector(".workspace-frame");
 const workspaceSidebar = document.querySelector("#workspace-sidebar");
 const sidebarToggle = document.querySelector("#sidebar-toggle");
-const sidebarBackdrop = document.querySelector("#sidebar-backdrop");
+const sidebarProfile = document.querySelector("#sidebar-profile");
+const sidebarProfileAvatar = document.querySelector("#sidebar-profile-avatar");
+const sidebarProfileName = document.querySelector("#sidebar-profile-name");
+const sidebarProfileGroup = document.querySelector("#sidebar-profile-group");
 const loginScreen = document.querySelector("#login-screen");
 const loginForm = document.querySelector("#login-form");
 const loginPassword = document.querySelector("#login-password");
@@ -66,22 +69,19 @@ const appState = {
 const mobileNavigationMedia = window.matchMedia("(max-width: 760px)");
 
 function setSidebarExpanded(expanded) {
-  if (!expanded && (workspaceSidebar.contains(document.activeElement) || document.activeElement === sidebarBackdrop)) {
+  if (!expanded && workspaceSidebar.contains(document.activeElement)) {
     sidebarToggle.focus();
   }
   workspaceFrame.classList.toggle("sidebar-collapsed", !expanded);
   sidebarToggle.setAttribute("aria-expanded", String(expanded));
-  sidebarToggle.setAttribute("aria-label", expanded ? "Hide workspace navigation" : "Show workspace navigation");
-  sidebarToggle.title = expanded ? "Hide workspace navigation" : "Show workspace navigation";
-  sidebarBackdrop.hidden = !expanded;
-  body.classList.toggle("sidebar-open", expanded);
+  sidebarToggle.setAttribute("aria-label", expanded ? "Collapse workspace navigation" : "Expand workspace navigation");
+  sidebarToggle.title = expanded ? "Collapse workspace navigation" : "Expand workspace navigation";
 }
 
 setSidebarExpanded(!mobileNavigationMedia.matches);
 sidebarToggle.addEventListener("click", () => {
   setSidebarExpanded(sidebarToggle.getAttribute("aria-expanded") !== "true");
 });
-sidebarBackdrop.addEventListener("click", () => setSidebarExpanded(false));
 document.addEventListener("keydown", (event) => {
   if (event.key === "Escape" && sidebarToggle.getAttribute("aria-expanded") === "true") {
     setSidebarExpanded(false);
@@ -128,11 +128,18 @@ function setAuthenticated(user) {
     appState.workspaceView = "module";
   }
   body.classList.toggle("authenticated", Boolean(user));
-  document.querySelector("#account-name").hidden = !user;
-  document.querySelector("#session-button-label").textContent = user
-    ? user.displayName
-    : "";
-  document.querySelector("#account-name").title = user ? `${user.displayName} · ${user.groupName}` : "";
+  sidebarProfile.hidden = !user;
+  if (user) {
+    const displayName = user.displayName || "User";
+    sidebarProfileName.textContent = displayName;
+    sidebarProfileGroup.textContent = user.groupName || "";
+    sidebarProfileAvatar.textContent = displayName
+      .split(/\s+/)
+      .filter(Boolean)
+      .slice(0, 2)
+      .map((part) => part[0].toUpperCase())
+      .join("");
+  }
   document.querySelector(".dashboard").hidden = !user;
   const hasAdministration = user && [
     "users:manage", "groups:manage", "fields:manage", "particulars:manage", "visitations:settings_manage"
