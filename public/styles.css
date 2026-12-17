@@ -166,13 +166,17 @@ h1, h2 { font-family: Manrope, "Segoe UI", sans-serif; }
 .visitation-filter-actions .primary-button { margin: 0; }
 .visitation-filter-actions button { min-height: 36px; }
 .visitation-notes { margin-top: 6px; color: #6d7f78; font-size: 11px; line-height: 1.5; }
-.visitation-image-grid { display: grid; grid-column: 1 / -1; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; margin-top: 10px; }
+.visitation-image-grid { display: grid; grid-column: 1 / -1; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; margin-top: 10px; }
+.visitation-image-grid .receipt-image-thumbnail { width: 100%; max-height: 340px; margin-top: 0; }
 .visitation-attachment-title { display: block; margin-bottom: 5px; color: var(--teal); font: 700 13px "DM Sans", "Segoe UI", sans-serif; overflow-wrap: anywhere; text-decoration: none; }
 .visitation-attachment-title:hover { text-decoration: underline; }
 .proof-upload-item .receipt-number .receipt-date, .proof-upload-item .receipt-owner, .proof-upload-item .receipt-particulars, .proof-upload-item .visitation-attachment-title, .proof-upload-item .visitation-attachment-title:visited { color: #667771; font-family: inherit; font-size: 12px; }
 .proof-upload-item .visitation-attachment-title { font-weight: 600; text-decoration: none; }
 .proof-upload-item .visitation-attachment-title:hover { text-decoration: none; }
 .visitation-image-fallback { display: grid; min-height: 94px; place-items: center; padding: 8px; border: 1px solid #e0e8e3; border-radius: 8px; color: #397867; background: #f7f8fa; font-size: 11px; text-align: center; overflow-wrap: anywhere; }
+@media (max-width: 640px) {
+  .visitation-image-grid { grid-template-columns: minmax(0, 1fr); }
+}
 .card { background: var(--surface); border: 1px solid rgba(15, 90, 71, .08); border-radius: 20px; box-shadow: 0 8px 28px rgba(15, 36, 31, .05); }
 .entry-card { padding: 27px 28px 24px; }
 .card-heading, .recent-heading { display: flex; justify-content: space-between; align-items: center; }
