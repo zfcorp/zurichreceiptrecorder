@@ -1270,7 +1270,7 @@ test("organization assignments scope receipts and visitations and tag new receip
   const group = await json(await post("/api/admin/groups", {
     name: "Organization Scope Reader",
     description: "Test group with read-all and receipt-create permissions.",
-    permissions: ["receipts:read_all", "receipts:create", "visitations:read_all", "visitations:create"]
+    permissions: ["receipts:read_all", "receipts:create", "visitations:read_all", "visitations:create", "visitations:filter"]
   }, adminCookie));
   const createdUser = await json(await post("/api/admin/users", {
     username: "orgreader",
@@ -1418,6 +1418,30 @@ test("organization assignments scope receipts and visitations and tag new receip
     { headers: { cookie: ownReaderCookie } }
   );
   assert.equal(ownReaderFilteredVisitations.status, 403);
+  const ownFilterGroup = await json(await post("/api/admin/groups", {
+    name: "Organization Own Filter",
+    description: "Test group with own-only visitation filter access.",
+    permissions: ["visitations:read_own", "visitations:filter"]
+  }, adminCookie));
+  const ownFilterUser = await json(await post("/api/admin/users", {
+    username: "orgownfilter",
+    displayName: "Organization Own Filter",
+    password: "Org-own-filter-password-01",
+    groupId: ownFilterGroup.id
+  }, adminCookie));
+  await assignOrganizationUnits(ownFilterUser.id, [areaNorthId], areaNorthId);
+  const ownFilterCookie = await login("orgownfilter", "Org-own-filter-password-01");
+  const ownFilterVisitations = await json(await fetch(
+    `${baseUrl}/api/visitations?areaId=${areaNorthId}`,
+    { headers: { cookie: ownFilterCookie } }
+  ));
+  assert.deepEqual(ownFilterVisitations.visitations, []);
+  assert.deepEqual(ownFilterVisitations.filters.areas.map((area) => area.id), [areaNorthId]);
+  const ownFilterOutsideOrg = await fetch(
+    `${baseUrl}/api/visitations?areaId=${areaSouthId}`,
+    { headers: { cookie: ownFilterCookie } }
+  );
+  assert.equal(ownFilterOutsideOrg.status, 403);
   const outsideImage = await fetch(
     `${baseUrl}/api/visitations/${outsideVisitationId}/attachments/${outsideAttachment.lastInsertRowid}`,
     { headers: { cookie: readerCookie } }

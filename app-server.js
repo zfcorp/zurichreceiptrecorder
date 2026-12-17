@@ -32,6 +32,7 @@ const permissions = [
   { key: "visitations:create", label: "Create client visitation proofs" },
   { key: "visitations:read_own", label: "View own client visitation proofs" },
   { key: "visitations:read_all", label: "View all client visitation proofs" },
+  { key: "visitations:filter", label: "Filter client visitation proofs" },
   { key: "visitations:delete_own", label: "Delete own client visitation proofs" },
   { key: "visitations:delete_all", label: "Delete any client visitation proof" },
   { key: "visitations:settings_manage", label: "Manage client visitation setup" }
@@ -1792,13 +1793,14 @@ async function getVisitationFilterUnits(userId) {
 app.get("/api/visitations", requireAuth, async (request, response) => {
   const canReadAll = request.user.permissions.includes("visitations:read_all");
   const canReadOwn = request.user.permissions.includes("visitations:read_own");
+  const canFilter = request.user.permissions.includes("visitations:filter");
   if (!canReadAll && !canReadOwn) {
     return response.status(403).json({ error: "Your user group cannot view client visitation proofs." });
   }
   const hasFilters = ["areaId", "branchId", "from", "to"].some((key) =>
     request.query[key] !== undefined && request.query[key] !== ""
   );
-  if (hasFilters && !canReadAll) {
+  if (hasFilters && !canFilter) {
     return response.status(403).json({ error: "Your user group cannot filter client visitation proofs." });
   }
   const dateRange = readDateRange(request, response);
@@ -1915,7 +1917,7 @@ app.get("/api/visitations", requireAuth, async (request, response) => {
   }
   response.json({
     visitations,
-    filters: canReadAll ? filters : { areas: [], branches: [] }
+    filters: canFilter ? filters : { areas: [], branches: [] }
   });
 });
 
