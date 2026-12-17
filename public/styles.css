@@ -84,10 +84,9 @@ body.authenticated .sidebar-toggle { display: grid; }
 .authenticated .workspace-frame.sidebar-collapsed .sidebar-profile { justify-content: center; padding-right: 0; padding-left: 0; }
 .authenticated .workspace-sidebar { display: flex; }
 .sidebar-header { position: relative; display: flex; align-items: center; justify-content: space-between; min-height: 40px; margin-bottom: 10px; }
-.sidebar-brand { display: flex; min-width: 0; align-items: center; gap: 10px; padding: 3px 44px 14px 8px; color: inherit; text-decoration: none; }
-.sidebar-brand-logo { width: 34px; height: 35px; object-fit: contain; }
-.sidebar-brand strong { display: block; color: var(--teal); font: 800 13px Manrope, sans-serif; letter-spacing: -.3px; }
-.sidebar-brand span { display: block; margin-top: 3px; color: #8a9a93; font-size: 10px; }
+.sidebar-brand { display: flex; min-width: 0; align-items: center; padding: 3px 44px 14px 8px; color: inherit; text-decoration: none; }
+.sidebar-brand strong { display: block; color: #1d4e89; font: 800 13px Manrope, sans-serif; letter-spacing: -.3px; }
+.sidebar-brand span { display: block; margin-top: 3px; color: #1d4e89; font-size: 10px; }
 .sidebar-divider { height: 1px; margin: 0 7px 14px; background: #e7efea; }
 .sidebar-label { margin: 0 10px 8px; color: #27483d; font-size: 14px; font-weight: 700; }
 .sidebar-nav { display: grid; gap: 3px; }
@@ -133,10 +132,11 @@ body.authenticated .sidebar-toggle { display: grid; }
 .welcome .eyebrow { color: #9bc6b2; }
 h1, h2, p { margin-top: 0; }
 h1, h2 { font-family: Manrope, "Segoe UI", sans-serif; }
+.welcome > div:not(.welcome-art) { position: relative; z-index: 2; }
 .welcome h1 { margin: 0; font-size: clamp(24px, 3vw, 34px); letter-spacing: -1.05px; line-height: 1.25; }
 .welcome-copy { margin: 9px 0 0; color: #d3e3dc; font-size: 14px; }
-.welcome-art { position: absolute; right: 105px; top: 50%; z-index: 1; width: 128px; height: 128px; transform: translateY(-50%); }
-.welcome-art svg { position: relative; z-index: 1; width: 100%; }
+.welcome-art { position: absolute; right: 105px; top: 50%; z-index: 1; width: 128px; height: 128px; transform: translateY(-50%); pointer-events: none; }
+.welcome-art img { position: relative; z-index: 1; width: 100%; height: 100%; object-fit: contain; }
 .art-circle { position: absolute; inset: 0; border-radius: 50%; background: rgba(207, 235, 221, .12); }
 
 .dashboard { display: grid; grid-template-columns: minmax(315px, .82fr) minmax(0, 1.42fr); gap: 22px; align-items: start; }
@@ -280,10 +280,10 @@ input:focus, textarea:focus, select:focus { border-color: #33a47f; box-shadow: 0
   .sidebar-divider { margin-bottom: 12px; }
   .sidebar-nav { grid-template-columns: minmax(0, 1fr); }
   .sidebar-footer { margin-top: 12px; }
-  .welcome { min-height: 171px; margin: 20px 0 17px; padding: 26px 24px; border-radius: 18px; }
-  .welcome h1 { max-width: 70%; font-size: 26px; }
-  .welcome-copy { max-width: 68%; font-size: 12px; line-height: 1.5; }
-  .welcome-art { right: 16px; width: 102px; height: 102px; }
+  .welcome { min-height: 171px; margin: 20px 0 17px; padding: 24px 118px 24px 24px; border-radius: 18px; }
+  .welcome h1 { max-width: 100%; font-size: 24px; overflow-wrap: normal; }
+  .welcome-copy { max-width: 100%; font-size: 12px; line-height: 1.5; }
+  .welcome-art { right: 14px; width: 92px; height: 92px; }
   .welcome::after { right: -115px; }
   .dashboard { grid-template-columns: 1fr; gap: 18px; }
   .visitation-module { grid-template-columns: 1fr; gap: 18px; }
@@ -298,9 +298,9 @@ input:focus, textarea:focus, select:focus { border-color: #33a47f; box-shadow: 0
   .page-shell { width: calc(100% - 26px); }
   .brand { gap: 6px; font-size: 15px; }
   .brand-logo { width: 30px; height: 31px; }
-  .welcome { padding-left: 19px; padding-right: 19px; }
+  .welcome { min-height: 171px; padding: 24px 108px 24px 19px; }
   .welcome h1 { font-size: 23px; }
-  .welcome-art { right: 7px; width: 90px; height: 90px; }
+  .welcome-art { right: 9px; width: 82px; height: 82px; }
   .entry-card, .recent-card { padding-left: 17px; padding-right: 17px; }
   .visitation-filter-actions { justify-content: stretch; }
   .visitation-filter-actions button { flex: 1; padding: 0 8px; }
