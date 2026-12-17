@@ -271,9 +271,11 @@ input:focus, textarea:focus, select:focus { border-color: #33a47f; box-shadow: 0
   .brand > span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .brand-logo { width: 34px; height: 35px; }
   .page-shell { width: calc(100% - 34px); }
-  .workspace-frame { gap: 12px; }
+  .workspace-frame { gap: 8px; }
   .workspace-main { padding-top: 12px; }
-  .workspace-sidebar { width: min(200px, 55vw); flex-basis: min(200px, 55vw); padding: 13px; }
+  .workspace-sidebar { width: min(200px, 55vw); flex-basis: min(200px, 55vw); padding: 13px 5px; }
+  .authenticated .workspace-frame.sidebar-collapsed .workspace-sidebar { width: 56px; flex-basis: 56px; padding-right: 5px; padding-left: 5px; }
+  .authenticated .workspace-frame.sidebar-collapsed .sidebar-label { margin-right: 0; margin-left: 0; font-size: 10px; }
   .sidebar-brand { padding-bottom: 10px; }
   .sidebar-divider { margin-bottom: 12px; }
   .sidebar-nav { grid-template-columns: minmax(0, 1fr); }
