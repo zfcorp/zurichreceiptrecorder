@@ -38,6 +38,10 @@ const pesoFormatter = new Intl.NumberFormat("en-PH", { style: "currency", curren
 const dateFormatter = new Intl.DateTimeFormat("en-PH", {
   year: "numeric", month: "short", day: "numeric", timeZone: "UTC"
 });
+const dateTimeFormatter = new Intl.DateTimeFormat("en-PH", {
+  year: "numeric", month: "short", day: "numeric",
+  hour: "numeric", minute: "2-digit", timeZone: "Asia/Manila"
+});
 const appState = {
   user: null,
   fields: [],
@@ -223,6 +227,15 @@ function makeElement(tag, className, text) {
 function formatVisitationDate(value) {
   const date = value instanceof Date ? value : new Date(value);
   return Number.isNaN(date.getTime()) ? "Date unavailable" : dateFormatter.format(date);
+}
+
+function formatVisitationDateTime(value) {
+  if (!value) return "Date unavailable";
+  const normalizedValue = typeof value === "string" && /^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}$/.test(value)
+    ? `${value.replace(" ", "T")}Z`
+    : value;
+  const date = normalizedValue instanceof Date ? normalizedValue : new Date(normalizedValue);
+  return Number.isNaN(date.getTime()) ? "Date unavailable" : dateTimeFormatter.format(date);
 }
 
 function createCustomControl(field, value = "") {
@@ -674,17 +687,20 @@ function renderVisitations(visitations) {
     const item = makeElement("article", "receipt-item visitation-item");
     const main = makeElement("div", "receipt-main");
     const heading = makeElement("div", "receipt-number");
+    const isProofUpload = visit.clientName === "Proof upload";
     const hasVisitDetails = visit.clientName !== "Proof upload" ||
       (visit.branch && visit.branch !== "General") || visit.contactPerson || visit.location || visit.notes;
     heading.append(
-      makeElement("span", "", visit.clientName === "Proof upload" ? "Proof uploaded" : visit.clientName),
-      makeElement("span", "receipt-date", formatVisitationDate(visit.date))
+      makeElement("span", "", isProofUpload ? "Proof uploaded" : visit.clientName),
+      makeElement("span", "receipt-date", isProofUpload
+        ? `Date & time: ${formatVisitationDateTime(visit.createdAt)}`
+        : formatVisitationDate(visit.date))
     );
     main.append(heading);
-    main.append(makeElement("div", "receipt-owner", `Uploaded by ${visit.creatorName || "former user"}`));
+    main.append(makeElement("div", "receipt-owner", `Uploaded by: ${visit.creatorName || "former user"}`));
     if (hasVisitDetails) {
       main.append(
-        makeElement("div", "receipt-particulars", visit.branch || "General"),
+        makeElement("div", "receipt-particulars", `Assigned Area/Branch: ${visit.branch || "General"}`),
         makeElement("div", "receipt-owner", [
           visit.contactPerson ? `Contact: ${visit.contactPerson}` : null,
           visit.location ? `Location: ${visit.location}` : null
@@ -693,7 +709,6 @@ function renderVisitations(visitations) {
       if (visit.notes) main.append(makeElement("div", "visitation-notes", visit.notes));
     }
     const side = makeElement("div", "receipt-side");
-    side.append(makeElement("div", "visitation-image-count", `${visit.attachments.length} image${visit.attachments.length === 1 ? "" : "s"}`));
     const actions = makeElement("div", "receipt-actions");
     if (visit.canDelete) {
       const deleteButton = makeElement("button", "table-action danger", "Delete");
@@ -715,10 +730,10 @@ function renderVisitations(visitations) {
         image.addEventListener("error", () => {
           link.replaceChildren(makeElement("span", "visitation-image-fallback", `Open image: ${attachment.name}`));
         }, { once: true });
-        link.append(image);
+        link.append(image, makeElement("span", "visitation-attachment-name", `Filename: ${attachment.name}`));
         imageGrid.append(link);
       } else {
-        const fileLink = makeElement("a", "receipt-file-link", `Open proof: ${attachment.name}`);
+        const fileLink = makeElement("a", "receipt-file-link", `Filename: ${attachment.name}`);
         fileLink.href = attachment.path;
         imageGrid.append(fileLink);
       }

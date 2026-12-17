@@ -166,8 +166,8 @@ h1, h2 { font-family: Manrope, "Segoe UI", sans-serif; }
 .visitation-filter-actions .primary-button { margin: 0; }
 .visitation-filter-actions button { min-height: 36px; }
 .visitation-notes { margin-top: 6px; color: #6d7f78; font-size: 11px; line-height: 1.5; }
-.visitation-image-count { color: #294d42; font: 700 12px Manrope, sans-serif; }
 .visitation-image-grid { display: grid; grid-column: 1 / -1; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; margin-top: 10px; }
+.visitation-attachment-name { display: block; margin-top: 4px; color: #6d7f78; font-size: 10px; overflow-wrap: anywhere; }
 .visitation-image-fallback { display: grid; min-height: 94px; place-items: center; padding: 8px; border: 1px solid #e0e8e3; border-radius: 8px; color: #397867; background: #f7f8fa; font-size: 11px; text-align: center; overflow-wrap: anywhere; }
 .card { background: var(--surface); border: 1px solid rgba(15, 90, 71, .08); border-radius: 20px; box-shadow: 0 8px 28px rgba(15, 36, 31, .05); }
 .entry-card { padding: 27px 28px 24px; }
