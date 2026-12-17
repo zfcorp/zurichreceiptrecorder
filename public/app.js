@@ -153,6 +153,7 @@ function setAuthenticated(user) {
     "visitations:create", "visitations:read_own", "visitations:read_all"
   ].some(userHas);
   document.querySelector(".module-tab[data-module='visitation']").hidden = !hasVisitationAccess;
+  visitationFilterForm.hidden = !userHas("visitations:read_all");
   if (!hasVisitationAccess && appState.module === "visitation") appState.module = "receipts";
   showWorkspaceView();
   if (userHas("users:manage")) loadOneDriveStatus();

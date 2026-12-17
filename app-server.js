@@ -1795,6 +1795,12 @@ app.get("/api/visitations", requireAuth, async (request, response) => {
   if (!canReadAll && !canReadOwn) {
     return response.status(403).json({ error: "Your user group cannot view client visitation proofs." });
   }
+  const hasFilters = ["areaId", "branchId", "from", "to"].some((key) =>
+    request.query[key] !== undefined && request.query[key] !== ""
+  );
+  if (hasFilters && !canReadAll) {
+    return response.status(403).json({ error: "Your user group cannot filter client visitation proofs." });
+  }
   const dateRange = readDateRange(request, response);
   if (!dateRange) return;
   const filters = await getVisitationFilterUnits(request.user.id);
@@ -1907,7 +1913,10 @@ app.get("/api/visitations", requireAuth, async (request, response) => {
       canDelete: request.user.permissions.includes(row.created_by === request.user.id ? "visitations:delete_own" : "visitations:delete_all")
     });
   }
-  response.json({ visitations, filters });
+  response.json({
+    visitations,
+    filters: canReadAll ? filters : { areas: [], branches: [] }
+  });
 });
 
 app.post("/api/visitations", requirePermission("visitations:create"), async (request, response) => {

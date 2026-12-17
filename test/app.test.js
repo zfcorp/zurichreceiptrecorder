@@ -91,7 +91,7 @@ test("homepage redirects to the static app shell", async () => {
   const html = await response.text();
   assert.match(html, /Zurich Finance Corporation/);
   assert.match(html, /id="receipt-image"[^>]*required/);
-  assert.match(html, /id="visitation-filter-form"/);
+  assert.match(html, /id="visitation-filter-form"[^>]*hidden/);
   assert.match(html, /id="visitation-filter-area"/);
   assert.match(html, /id="visitation-filter-branch"/);
   assert.match(html, /id="visitation-filter-from"/);
@@ -1396,6 +1396,28 @@ test("organization assignments scope receipts and visitations and tag new receip
     { headers: { cookie: readerCookie } }
   );
   assert.equal(invalidVisitationRange.status, 400);
+  const ownReaderGroup = await json(await post("/api/admin/groups", {
+    name: "Organization Own Reader",
+    description: "Test group with own-only visitation access.",
+    permissions: ["visitations:read_own"]
+  }, adminCookie));
+  const ownReader = await json(await post("/api/admin/users", {
+    username: "orgownreader",
+    displayName: "Organization Own Reader",
+    password: "Org-own-reader-password-01",
+    groupId: ownReaderGroup.id
+  }, adminCookie));
+  await assignOrganizationUnits(ownReader.id, [areaNorthId], areaNorthId);
+  const ownReaderCookie = await login("orgownreader", "Org-own-reader-password-01");
+  const ownReaderVisitations = await json(await fetch(`${baseUrl}/api/visitations`, {
+    headers: { cookie: ownReaderCookie }
+  }));
+  assert.deepEqual(ownReaderVisitations.filters, { areas: [], branches: [] });
+  const ownReaderFilteredVisitations = await fetch(
+    `${baseUrl}/api/visitations?areaId=${areaNorthId}`,
+    { headers: { cookie: ownReaderCookie } }
+  );
+  assert.equal(ownReaderFilteredVisitations.status, 403);
   const outsideImage = await fetch(
     `${baseUrl}/api/visitations/${outsideVisitationId}/attachments/${outsideAttachment.lastInsertRowid}`,
     { headers: { cookie: readerCookie } }
