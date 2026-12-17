@@ -684,10 +684,10 @@ function renderVisitations(visitations) {
   }
   const fragment = document.createDocumentFragment();
   for (const visit of visitations) {
-    const item = makeElement("article", "receipt-item visitation-item");
+    const isProofUpload = visit.clientName === "Proof upload";
+    const item = makeElement("article", `receipt-item visitation-item${isProofUpload ? " proof-upload-item" : ""}`);
     const main = makeElement("div", "receipt-main");
     const heading = makeElement("div", "receipt-number");
-    const isProofUpload = visit.clientName === "Proof upload";
     if (isProofUpload) {
       heading.append(makeElement("span", "receipt-date", `Date & time: ${formatVisitationDateTime(visit.createdAt)}`));
     } else {
