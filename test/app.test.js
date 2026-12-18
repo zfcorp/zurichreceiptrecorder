@@ -490,7 +490,7 @@ test("OneDrive connection uses organizational accounts and legacy image uploads 
       if (String(url).endsWith("/legacy-unassigned-file-id")) {
         return new Response(JSON.stringify({ error: { code: "itemNotFound" } }), { status: 404 });
       }
-      if (String(url).includes("/previous-account-file-id?")) {
+      if (String(url).endsWith("/previous-account-file-id")) {
         return Response.json({id:"previous-account-file-id", "@microsoft.graph.downloadUrl":"https://sample.sharepoint.com/old"});
       }
       assert.equal(String(url), "https://graph.microsoft.com/v1.0/me/drive/items/previous-account-file-id");
@@ -850,7 +850,7 @@ test("custom field filters produce an Excel file with the matching records and c
         expirationDateTime: new Date(Date.now() + 3600000).toISOString()
       }), { status: 200 });
     }
-    if (url.includes(`/drive/items/${activeFileId}?`)) {
+    if (url.includes(`/drive/items/${activeFileId}`)) {
       return new Response(JSON.stringify({
         id: activeFileId,
         file: {}, "@microsoft.graph.downloadUrl": "https://sample.sharepoint.com/" + activeFileId,
@@ -1506,7 +1506,7 @@ test("organization assignments scope receipts and visitations and tag new receip
           expirationDateTime: new Date(Date.now() + 3600000).toISOString()
         }), { status: 200 });
       }
-      if (url.includes(`/drive/items/${uploadFileId}?`)) {
+      if (url.includes(`/drive/items/${uploadFileId}`)) {
         return new Response(JSON.stringify({
           id: uploadFileId,
         file: {}, "@microsoft.graph.downloadUrl": "https://sample.sharepoint.com/" + uploadFileId,
@@ -1623,7 +1623,7 @@ test("organization assignments scope receipts and visitations and tag new receip
       return new Response(url.endsWith("document-id") ? Buffer.from("%PDF-1.7") : Buffer.from([255,216,255]), {status:206});
     }
     if (url.startsWith(baseUrl)) return originalVisitationFetch(input, options);
-    if (url.includes("/drives/org-visitation-drive/items/org-visitation-file?")) {
+    if (url.includes("/drives/org-visitation-drive/items/org-visitation-file")) {
       return new Response(JSON.stringify({
         id: "org-visitation-file",
         file: {}, "@microsoft.graph.downloadUrl": "https://sample.sharepoint.com/" + "org-visitation-file",
@@ -1738,7 +1738,7 @@ test("organization assignments scope receipts and visitations and tag new receip
           headers: { "content-type": "image/jpeg" }
         });
       }
-      if (url.includes("/items/org-proof-uploaded-file?")) {
+      if (url.includes("/items/org-proof-uploaded-file")) {
         return new Response(JSON.stringify({
           id: "org-proof-uploaded-file",
         file: {}, "@microsoft.graph.downloadUrl": "https://sample.sharepoint.com/" + "org-proof-uploaded-file",

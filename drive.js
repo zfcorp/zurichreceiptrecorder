@@ -157,8 +157,7 @@ function storage({ db, graph, secret }) {
     }
     const itemPath = fileId ? encodeURIComponent(fileId) :
       encodeURIComponent(session.folderId) + ":/" + encodeURIComponent(session.fileName);
-    const response = await graph(session, base(session) + "/items/" + itemPath +
-      "?$select=id,name,size,parentReference,file,eTag,malware,@microsoft.graph.downloadUrl");
+    const response = await graph(session, base(session) + "/items/" + itemPath);
     if (response.status === 404 && !fileId) return null;
     if (!response.ok) throw invalid("Unable to verify the OneDrive upload.", 502);
     const item = await response.json();
@@ -262,7 +261,7 @@ function storage({ db, graph, secret }) {
   async function download(req, res, session, fileId) {
     const thumbnail = req.query.thumbnail === "1";
     const path = base(session) + "/items/" + encodeURIComponent(fileId);
-    const response = await graph(session, path + (thumbnail ? "/thumbnails?$select=c480x480" : "?$select=id,@microsoft.graph.downloadUrl"));
+    const response = await graph(session, path + (thumbnail ? "/thumbnails?$select=c480x480" : ""));
     if (!response.ok) throw invalid("Attachment unavailable. Open the attachment again to retry.", response.status === 404 ? 404 : 502);
     const item = await response.json();
     const url = thumbnail ? item.value?.[0]?.c480x480?.url : item.id === fileId && item["@microsoft.graph.downloadUrl"];

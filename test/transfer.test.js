@@ -62,7 +62,15 @@ test("upload sessions bind identity, ownership, scope, destination and content b
     assert.equal(options.headers.Range,"bytes=0-511");
     return new Response(bytes,{status:206});
   });
-  const drive = storage({db,secret:require("node:crypto").randomUUID(),graph:async()=>Response.json(item)});
+  const drive = storage({
+    db,
+    secret:require("node:crypto").randomUUID(),
+    graph:async(_session,path)=>{
+      const responseItem = {...item};
+      if (path.includes("$select")) delete responseItem["@microsoft.graph.downloadUrl"];
+      return Response.json(responseItem);
+    }
+  });
   const session = await drive.remember("visitations",{
     userId:7,driveId:"drive",folderId:"staff",accountEmail:"test@example.invalid",fileName:expected.name,
     type:"image/png",size:8,organizationUnitId:3,expiresAt:Date.now()+60000,uploadUrl:"https://synthetic.up.1drv.com/session"
