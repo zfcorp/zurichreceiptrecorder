@@ -2,6 +2,8 @@
 
 A phone-friendly receipt register with individual staff sign-in, permission-managed user groups, administrator-managed accounts, configurable receipt fields, and filtered Excel exports.
 
+See [transfer optimization and release notes](OPTIMIZATION.md) for the existing-database upgrade, verification results, staged rollout and rollback.
+
 ## Requirements
 
 - Node.js 22
@@ -15,13 +17,14 @@ A phone-friendly receipt register with individual staff sign-in, permission-mana
 3. Set `ACCOUNTING_PASSWORD` to the initial **System Admin** password and replace `SESSION_SECRET` with a unique secret of at least 32 characters. The initial admin username defaults to `admin`; set `ADMIN_USERNAME` to change it before first launch.
 4. For shared cloud storage, create a Supabase project and put its **PostgreSQL connection string** in `SUPABASE_DB_URL` or `DATABASE_URL` in `.env`. Find connection details in **Supabase Dashboard → Project Settings → Database → Connect**. Use the session pooler for servers where direct database connections are unavailable. The database credential is server-only; never put it in frontend code or commit it.
 5. If this is an existing local installation, stop the app and run `npm run migrate:supabase` **before starting the app with the Supabase connection configured**. The migration preserves users, password hashes, groups, receipts, and custom fields. It only imports into an empty Supabase database and rolls back if an error occurs. Keep a backup of `data/receipts.sqlite` until the migrated app has been verified.
-6. Start the app with `npm start` and open `http://localhost:3000`.
+6. For a new PostgreSQL database, run `npm run init:postgres` once after any initial SQLite import. For an existing installation follow the [additive migration instructions](OPTIMIZATION.md).
+7. Start the app with `npm start` and open `http://localhost:3000`.
 
-When `SUPABASE_DB_URL` or `DATABASE_URL` is set to a PostgreSQL URI, the server initializes and uses Supabase PostgreSQL. Otherwise, it uses local SQLite at `data/receipts.sqlite`. A PostgreSQL URI in `SUPABASE_URL` is also supported. To make the app accessible to staff outside your computer, deploy this Node.js server to a hosting service and configure the database URI, `ACCOUNTING_PASSWORD`, `ADMIN_USERNAME`, `SESSION_SECRET`, `NODE_ENV=production`, and `PORT` as private environment variables in the host. Set a custom start command of `npm start`; hosting and the database are separate services. Share the deployed **HTTPS** address with staff. Do not deploy as a static-only site.
+When `SUPABASE_DB_URL` or `DATABASE_URL` is set to a PostgreSQL URI, the server uses the previously initialized PostgreSQL schema. Otherwise, it uses local SQLite at `data/receipts.sqlite`. A PostgreSQL URI in `SUPABASE_URL` is also supported. To make the app accessible to staff outside your computer, deploy this Node.js server to a hosting service and configure the database URI, `ACCOUNTING_PASSWORD`, `ADMIN_USERNAME`, `SESSION_SECRET`, `NODE_ENV=production`, and `PORT` as private environment variables in the host. Set a custom start command of `npm start`; hosting and the database are separate services. Share the deployed **HTTPS** address with staff. Do not deploy as a static-only site.
 
 ## Deploy to Vercel
 
-This project deploys to Vercel as an Express application using the root `server.js` entrypoint. Vercel routes all API paths, including nested paths such as `/api/auth/login` and `/api/admin/users`, through the Express app. The Express app redirects `/` to the static `index.html`; `vercel.json` includes the Supabase schema and root CA in the function. No build command is required. Vercel serves files in `public/` from its CDN.
+This project deploys to Vercel as an Express application using the root `server.js` entrypoint. Vercel routes all API paths, including nested paths such as `/api/auth/login` and `/api/admin/users`, through the Express app. Vercel rewrites `/` to static `index.html` and bundles the database CA for the API. No build command is required. Vercel serves files in `public/` from its CDN.
 
 Add these environment variables in **Project Settings → Environment Variables**:
 
@@ -30,7 +33,7 @@ Add these environment variables in **Project Settings → Environment Variables*
 - `ADMIN_USERNAME`: `admin`, unless using a different bootstrap username.
 - `SESSION_SECRET`: a unique random string of at least 32 characters.
 
-Set the variables for the Production environment. For Preview deployments, use a separate Supabase project/database so preview testing cannot modify production receipts. Vercel provides HTTPS; the app automatically marks authentication cookies as secure and uses one database connection per function instance. SQLite is intentionally rejected on Vercel because its filesystem is not persistent. After deployment, check `/api/health`, sign in, and verify receipt entry and Excel export.
+Set `APP_URL` to the exact HTTPS origin and configure `ONEDRIVE_UPLOAD_MODE` per environment. Apply the migration before serving traffic. For Preview deployments, use a separate Supabase project/database so preview testing cannot modify production receipts. Vercel provides HTTPS; the app automatically marks authentication cookies as secure and uses one database connection per function instance. SQLite is intentionally rejected on Vercel because its filesystem is not persistent. After deployment, check `/api/health`, sign in, and verify receipt entry and Excel export.
 
 `ACCOUNTING_PASSWORD` is only used to create the initial administrator if that username is not already in the database. Changing the Vercel variable does not change an existing account's password; update it while signed in as an administrator.
 
@@ -46,7 +49,7 @@ On a phone, open the deployed HTTPS address in the browser and use its **Add to 
 
 The second standalone module uploads client visitation proof images to a dedicated OneDrive account, separate from the account used for receipt attachments. Staff select 1–10 images; the app records the submission date automatically. New images are saved under `Client Proof of Visitation/<staff member>`; organization assignments determine which proofs users can view in the app. Existing SharePoint proof records remain in their current location and continue using their original connected Microsoft accounts.
 
-In **Recent proof uploads**, filter by Area, Branch, and date range, then preview matching proof uploads in the list. Image attachments appear as thumbnails and open in a new tab.
+In **Recent proof uploads**, filter by Area, Branch, and date range, then preview matching proof uploads in the list. Open a thumbnail to request the original with a fresh access check.
 
 1. Use the same Entra app registration as the receipt OneDrive integration, with Microsoft Graph **Delegated** permissions **User.Read** and **Files.ReadWrite**. The app requests **offline_access**. Do not request `Files.ReadWrite.All`.
 2. Set `MICROSOFT_CLIENT_ID` and `MICROSOFT_CLIENT_SECRET` on the server. The existing `/api/onedrive/callback` redirect URI is reused; no additional redirect URI is required.
@@ -89,7 +92,7 @@ The app saves required receipt attachments to a central Zurich Finance Corporati
 3. Add Microsoft Graph **Delegated** permissions `User.Read` and `Files.ReadWrite`. The app requests `offline_access`.
 4. Set `MICROSOFT_CLIENT_ID` and `MICROSOFT_CLIENT_SECRET` as server environment variables only.
 5. Sign in as System Admin, open **Manage your workspace → OneDrive**, and click **Connect OneDrive** using the corporate account that should own the receipt attachments. To change the active account later, click **Switch OneDrive account** and choose the replacement account in Microsoft's account picker. New attachments are stored in the selected account; existing attachments remain associated with and are managed through the account that originally stored them.
-6. Staff with receipt-create permission must upload a supported file when creating a receipt. Files are uploaded to the user's full-name folder in 2.5 MiB chunks so each request stays within Vercel's function request-size limit. Characters that OneDrive does not allow in folder names are replaced with hyphens. Existing files are not moved.
-7. The app requests a Microsoft Graph anonymous view link so a receipt attachment can be opened by anyone who has the URL, including from the Excel report. This can expose sensitive receipt details. ZFC's Microsoft 365 administrator must allow **Anyone** links for OneDrive; if the tenant blocks them, the app reports the error and does not silently create a restricted link. In the app, non-image attachments are downloaded through an authenticated endpoint.
+6. The browser sends the original in 2.5 MiB chunks directly to a temporary OneDrive upload session. The server checks the uploaded item before saving its ID. Existing files and staff folders stay in place.
+7. Newly generated workbooks link to the signed-in app, which checks the current role and organization before issuing a temporary download. No new anonymous links are created. Previously shared links need a separate Microsoft 365 review.
 
-Database initialization creates the OneDrive token table and adds attachment metadata columns to existing receipt tables automatically. Attachment contents are not stored in Supabase.
+Use the [operations guide](OPTIMIZATION.md) to test CORS, review expired uploads, and verify the deployment.

@@ -1,8 +1,72 @@
 {
   "$schema": "https://openapi.vercel.sh/vercel.json",
+  "git": {
+    "deploymentEnabled": {
+      "main": false
+    }
+  },
   "functions": {
     "server.js": {
-      "includeFiles": "{public/**,supabase-schema.sql,certs/supabase-root-ca-2021.crt}"
+      "includeFiles": "certs/supabase-root-ca-2021.crt"
     }
-  }
+  },
+  "rewrites": [
+    {
+      "source": "/",
+      "destination": "/index.html"
+    }
+  ],
+  "headers": [
+    {
+      "source": "/(.*)",
+      "headers": [
+        {
+          "key": "Referrer-Policy",
+          "value": "no-referrer"
+        },
+        {
+          "key": "X-Content-Type-Options",
+          "value": "nosniff"
+        },
+        {
+          "key": "Content-Security-Policy",
+          "value": "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data: https://*.sharepoint.com https://*.1drv.com https://*.onedrive.com https://*.sharepointonline.com https://*.files.1drv.com https://*.svc.ms; connect-src 'self' https://*.sharepoint.com https://*.1drv.com https://*.onedrive.com https://*.sharepointonline.com https://*.files.1drv.com; object-src 'none'; base-uri 'self'; frame-ancestors 'none'; form-action 'self'; upgrade-insecure-requests"
+        }
+      ]
+    },
+    {
+      "source": "/api/(.*)",
+      "headers": [
+        {
+          "key": "Cache-Control",
+          "value": "private, no-store"
+        }
+      ]
+    },
+    {
+      "source": "/((?:app|transfer)\\.js|styles\\.css)",
+      "has": [
+        {
+          "type": "query",
+          "key": "v",
+          "value": "transfer-1"
+        }
+      ],
+      "headers": [
+        {
+          "key": "Cache-Control",
+          "value": "public, max-age=31536000, immutable"
+        }
+      ]
+    },
+    {
+      "source": "/((?:index\\.html|service-worker\\.js)?)",
+      "headers": [
+        {
+          "key": "Cache-Control",
+          "value": "no-cache"
+        }
+      ]
+    }
+  ]
 }

@@ -54,7 +54,7 @@ try {
   database = new ReceiptDatabase();
 } catch (error) {
   startupError = error;
-  console.error("Receipt Recorder configuration failed:", error);
+  console.error("Receipt Recorder configuration failed.");
 }
 if (process.env.VERCEL) app.set("trust proxy", 1);
 
@@ -82,8 +82,9 @@ const defaultGroups = [
   }
 ];
 
-function hashPassword(password, salt = crypto.randomBytes(16).toString("hex")) {
-  const hash = crypto.scryptSync(password, salt, 64).toString("hex");
+const scrypt = require("node:util").promisify(crypto.scrypt);
+async function hashPassword(password, salt = crypto.randomBytes(16).toString("hex")) {
+  const hash = (await scrypt(password, salt, 64)).toString("hex");
   return { salt, hash };
 }
 
@@ -97,7 +98,8 @@ function findUserById(userId) {
   `).get(userId);
 }
 
-async function initializeStorage() {
+async function initializeStorage(migrate = false) {
+  if (database.remote && !migrate) return;
   await database.initialize();
   await database.prepare(`
     INSERT OR IGNORE INTO organization_units (name, unit_type)
@@ -121,41 +123,8 @@ async function initializeStorage() {
     });
   }
   const adminGroup = await database.prepare(
-    "SELECT id, permissions_json FROM groups WHERE name = 'System Admin'"
+    "SELECT id FROM groups WHERE name = 'System Admin'"
   ).get();
-  const adminPermissions = JSON.parse(adminGroup.permissions_json);
-  let adminPermissionsChanged = false;
-  for (const permission of permissions.map((item) => item.key)) {
-    if (!adminPermissions.includes(permission)) {
-      adminPermissions.push(permission);
-      adminPermissionsChanged = true;
-    }
-  }
-  if (adminPermissionsChanged) {
-    await database.prepare("UPDATE groups SET permissions_json = ? WHERE id = ?")
-      .run(JSON.stringify(adminPermissions), adminGroup.id);
-  }
-  const fieldOfficerGroup = await database.prepare(
-    "SELECT id, permissions_json FROM groups WHERE name = 'Field Officer'"
-  ).get();
-  if (fieldOfficerGroup) {
-    const fieldOfficerPermissions = JSON.parse(fieldOfficerGroup.permissions_json);
-    const expectedFieldOfficerPermissions = [
-      "receipts:create", "receipts:read_own",
-      "visitations:create", "visitations:read_own", "visitations:delete_own"
-    ];
-    let fieldOfficerPermissionsChanged = false;
-    for (const permission of expectedFieldOfficerPermissions) {
-      if (!fieldOfficerPermissions.includes(permission)) {
-        fieldOfficerPermissions.push(permission);
-        fieldOfficerPermissionsChanged = true;
-      }
-    }
-    if (fieldOfficerPermissionsChanged) {
-      await database.prepare("UPDATE groups SET permissions_json = ? WHERE id = ?")
-        .run(JSON.stringify(fieldOfficerPermissions), fieldOfficerGroup.id);
-    }
-  }
   const visitationSettings = await database.prepare(
     "SELECT id FROM client_visitation_settings WHERE id = 1"
   ).get();
@@ -171,7 +140,7 @@ async function initializeStorage() {
     `).run(label, sortOrder);
   }
   if (!await database.prepare("SELECT id FROM users WHERE username = ? COLLATE NOCASE").get(bootstrapUsername)) {
-    const password = hashPassword(bootstrapPassword);
+    const password = await hashPassword(bootstrapPassword);
     await database.prepare(`
       INSERT INTO users (username, display_name, password_salt, password_hash, group_id)
       VALUES (?, 'System Administrator', ?, ?, ?)
@@ -198,7 +167,7 @@ function ensureStorageInitialized() {
     storageInitialization = initializeStorage().catch((error) => {
       storageInitialization = undefined;
       startupError = error;
-      console.error("Receipt Recorder storage initialization failed:", error);
+      console.error("Receipt Recorder storage initialization failed.");
       throw error;
     });
   }
@@ -224,7 +193,7 @@ async function authenticate(request, _response, next) {
       const actual = Buffer.from(signature);
       if (actual.length === expected.length && crypto.timingSafeEqual(actual, expected)) {
         const row = await findUserById(userId);
-        if (row?.active && row.session_version === sessionVersion) request.user = safeUser(row);
+        if (row?.active && row.session_version === sessionVersion) { request.user = safeUser(row); request.sessionVersion = sessionVersion; }
       }
     }
   }
@@ -300,7 +269,7 @@ function validateReceiptAttachment(name, type, size) {
   return supported;
 }
 function imageInputError(message, statusCode = 400) {
-  return Object.assign(new Error(message), { statusCode });
+  return invalid(message, statusCode);
 }
 function microsoftRedirectUri(request) {
   const base = (process.env.APP_URL || `${request.protocol}://${request.get("host")}`).replace(/\/$/, "");
@@ -366,6 +335,12 @@ async function storeOneDriveTokens(tokens, accountEmail, preserveExistingRefresh
     await database.prepare("INSERT INTO onedrive_auth (id,access_token,refresh_token,expires_at,account_email) VALUES (1,@access_token,@refresh_token,@expires_at,@account_email)").run(values);
   }
 }
+const refreshes = new Map();
+function refreshOnce(key, task) {
+  if (!refreshes.has(key)) refreshes.set(key, task().finally(() => refreshes.delete(key)));
+  return refreshes.get(key);
+}
+
 async function getOneDriveAccessToken(accountEmail = null) {
   const active = await getOneDriveAuth();
   const requestedEmail = normalizeOneDriveAccountEmail(accountEmail || active?.account_email);
@@ -378,24 +353,26 @@ async function getOneDriveAccessToken(accountEmail = null) {
       : "OneDrive is not connected. Ask an administrator to connect it first.");
   }
   if (saved.access_token && Number(saved.expires_at) > Date.now() + 60000) return saved.access_token;
-  const body = new URLSearchParams({ client_id: process.env.MICROSOFT_CLIENT_ID || "",
-    client_secret: process.env.MICROSOFT_CLIENT_SECRET || "", grant_type: "refresh_token",
-    refresh_token: saved.refresh_token, scope: MICROSOFT_SCOPES });
-  const response = await fetch(`${MICROSOFT_AUTHORITY}/token`, { method:"POST",
-    headers:{"Content-Type":"application/x-www-form-urlencoded"}, body, cache:"no-store" });
-  const data = await response.json();
-  if (!response.ok) throw new Error(data.error_description || data.error || "Could not refresh Microsoft access.");
-  const refreshed = await saveOneDriveAccountTokens(data, saved.account_email, saved.refresh_token);
-  if (active && normalizeOneDriveAccountEmail(active.account_email) === requestedEmail) {
-    await database.prepare("UPDATE onedrive_auth SET access_token=@access_token, refresh_token=@refresh_token, expires_at=@expires_at, updated_at=CURRENT_TIMESTAMP WHERE id=1").run(refreshed);
-  }
-  return data.access_token;
+  return refreshOnce("receipt:" + requestedEmail, async () => {
+    const body = new URLSearchParams({ client_id: process.env.MICROSOFT_CLIENT_ID || "",
+      client_secret: process.env.MICROSOFT_CLIENT_SECRET || "", grant_type: "refresh_token",
+      refresh_token: saved.refresh_token, scope: MICROSOFT_SCOPES });
+    const response = await microsoftFetch(`${MICROSOFT_AUTHORITY}/token`, { method:"POST",
+      headers:{"Content-Type":"application/x-www-form-urlencoded"}, body, cache:"no-store" });
+    const data = await response.json();
+    if (!response.ok) throw new Error(data.error_description || data.error || "Could not refresh Microsoft access.");
+    const refreshed = await saveOneDriveAccountTokens(data, saved.account_email, saved.refresh_token);
+    if (active && normalizeOneDriveAccountEmail(active.account_email) === requestedEmail) {
+      await database.prepare("UPDATE onedrive_auth SET access_token=@access_token, refresh_token=@refresh_token, expires_at=@expires_at, updated_at=CURRENT_TIMESTAMP WHERE id=1 AND LOWER(account_email)=@account_email").run(refreshed);
+    }
+    return data.access_token;
+  });
 }
 async function graphRequest(pathname, options = {}, accountEmail = null) {
-  const token = await getOneDriveAccessToken(accountEmail);
+  const token = await requestToken("receipt:" + accountEmail, () => getOneDriveAccessToken(accountEmail));
   const headers = new Headers(options.headers || {});
   headers.set("Authorization", `Bearer ${token}`);
-  return fetch(`https://graph.microsoft.com/v1.0${pathname}`, {...options, headers, cache:"no-store"});
+  return microsoftFetch(`https://graph.microsoft.com/v1.0${pathname}`, {...options, headers, cache:"no-store"});
 }
 async function ensureOneDriveReceiptFolder(accountEmail = null) {
   const path = "/me/drive/root:/Receipt%20Uploads?$select=id,name,folder";
@@ -417,7 +394,7 @@ async function ensureOneDriveReceiptFolder(accountEmail = null) {
   }
   const folder = await check.json().catch(() => ({}));
   if (!check.ok || typeof folder.id !== "string" || !folder.folder) {
-    throw new Error(`Could not access the OneDrive Receipt Uploads folder: ${folder.error?.message || "Microsoft did not return a valid folder."}`);
+    throw new Error(`Could not access the OneDrive Receipt Uploads folder: Invalid folder.`);
   }
   return folder.id;
 }
@@ -464,48 +441,29 @@ async function deleteOneDriveReceiptFile(fileId, accountEmail = null, notFoundIs
     throw new Error(`Could not remove the unused OneDrive attachment: ${await response.text()}`);
   }
 }
-function signReceiptImageUploadToken(payload) {
-  const encoded = Buffer.from(JSON.stringify(payload)).toString("base64url");
-  const signature = crypto.createHmac("sha256", sessionSecret).update(encoded).digest("base64url");
-  return `${encoded}.${signature}`;
-}
-function readReceiptImageUploadToken(token, userId) {
-  if (typeof token !== "string") throw imageInputError("The attachment upload session is invalid. Please choose the file again.");
-  const [encoded, signature] = token.split(".");
-  if (!encoded || !signature) throw imageInputError("The attachment upload session is invalid. Please choose the file again.");
-  const expected = crypto.createHmac("sha256", sessionSecret).update(encoded).digest();
-  let actual;
-  try {
-    actual = Buffer.from(signature, "base64url");
-  } catch {
-    throw imageInputError("The attachment upload session is invalid. Please choose the file again.");
-  }
-  if (actual.length !== expected.length || !crypto.timingSafeEqual(actual, expected)) {
-    throw imageInputError("The attachment upload session is invalid. Please choose the file again.");
-  }
-  let payload;
-  try {
-    payload = JSON.parse(Buffer.from(encoded, "base64url").toString("utf8"));
-  } catch {
-    throw imageInputError("The attachment upload session is invalid. Please choose the file again.");
-  }
-  if (payload.userId !== userId) throw imageInputError("This attachment upload session belongs to another user.", 403);
-  if (!Number.isSafeInteger(payload.expiresAt) || payload.expiresAt <= Date.now()) {
-    throw imageInputError("The attachment upload session expired. Please choose the file again.");
-  }
-  return payload;
-}
+const { requestToken } = require("./monitor");
+const { storage, microsoftFetch, sources, matchesType, invalid } = require("./drive");
+const drive = storage({
+  db: database, secret: sessionSecret,
+  graph: (session, url, options) => session.driveId
+    ? visitationGraphRequest(url, options, null, session.accountEmail)
+    : graphRequest(url, options, session.accountEmail)
+});
+app.sweep = drive.sweep;
+
 async function createReceiptImageUploadSession(request) {
   const { name, type, size } = request.body || {};
   const receiptId = request.body?.receiptId === null || request.body?.receiptId === undefined
     ? null
     : Number(request.body.receiptId);
   const attachment = validateReceiptAttachment(name, type, size);
+  let unitId;
   if (receiptId === null) {
     if (!request.user.permissions.includes("receipts:create")) {
       throw imageInputError("Your user group cannot create receipts.", 403);
     }
-    if (!await getPrimaryOrganizationUnit(request.user.id)) {
+    unitId = (await getPrimaryOrganizationUnit(request.user.id))?.id;
+    if (!unitId) {
       throw imageInputError("Ask an administrator to assign your primary organization unit before creating receipts.", 403);
     }
   } else {
@@ -526,7 +484,8 @@ async function createReceiptImageUploadSession(request) {
   if (!process.env.MICROSOFT_CLIENT_ID || !process.env.MICROSOFT_CLIENT_SECRET) {
     throw imageInputError("Microsoft OneDrive credentials are not configured on the server.", 503);
   }
-  const accountEmail = (await getOneDriveAuth())?.account_email;
+  const accountEmail = (await database.prepare("SELECT account_email FROM onedrive_auth WHERE id=1").get())?.account_email;
+  if (!accountEmail) throw invalid("Connect the receipt OneDrive account first.",503);
   const folder = await ensureOneDriveUserReceiptFolder(request.user.displayName, accountEmail);
   const safeName = name.replace(/[^A-Za-z0-9._-]/g, "_").slice(-90) || "receipt-image";
   const filename = `${Date.now()}-${crypto.randomUUID()}-${safeName}`;
@@ -535,7 +494,7 @@ async function createReceiptImageUploadSession(request) {
     {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ item: { "@microsoft.graph.conflictBehavior": "rename" } })
+      body: JSON.stringify({ item: { "@microsoft.graph.conflictBehavior": "fail" } })
     },
     accountEmail
   );
@@ -547,7 +506,8 @@ async function createReceiptImageUploadSession(request) {
   if (!Number.isSafeInteger(expiresAt) || expiresAt <= Date.now()) {
     throw new Error("Microsoft returned an invalid OneDrive upload session.");
   }
-  const uploadToken = signReceiptImageUploadToken({
+  return drive.remember("receipts", {
+    organizationUnitId: unitId,
     uploadUrl: session.uploadUrl,
     fileName: filename,
     originalName: name.trim(),
@@ -559,116 +519,7 @@ async function createReceiptImageUploadSession(request) {
     accountEmail,
     expiresAt
   });
-  return { uploadToken, chunkSize: MAX_RECEIPT_IMAGE_CHUNK_BYTES };
-}
-async function createOneDriveReceiptImageLink(fileId, accountEmail) {
-  const sharing = await graphRequest(`/me/drive/items/${encodeURIComponent(fileId)}/createLink`, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ type: "view", scope: "anonymous" })
-  }, accountEmail);
-  const sharingResult = await sharing.json().catch(() => ({}));
-  if (!sharing.ok) {
-    if (sharing.status === 400 || sharing.status === 403) {
-      const details = sharingResult.error?.message;
-      throw new Error(`Could not create an anonymous OneDrive link. Check the Microsoft 365 Anyone-link policy and Graph permissions.${details ? ` Microsoft says: ${details}` : ""}`);
-    }
-    throw new Error(sharingResult.error?.message || "Could not create a OneDrive attachment link.");
-  }
-  const imageUrl = sharingResult.link?.webUrl;
-  if (typeof imageUrl !== "string" || !imageUrl.startsWith("https://")) {
-    throw new Error("Microsoft did not return a valid OneDrive sharing link.");
-  }
-  return imageUrl;
-}
-async function completeReceiptImageUpload(uploadToken, fileId, userId, receiptId) {
-  const session = readReceiptImageUploadToken(uploadToken, userId);
-  if (session.receiptId !== receiptId) {
-    throw imageInputError("The attachment upload session does not match this receipt.", 400);
-  }
-  if (typeof fileId !== "string" || !fileId || fileId.length > 1024) {
-    throw imageInputError("The uploaded OneDrive file could not be identified.");
-  }
-  const accountEmail = session.accountEmail || (await getOneDriveAuth())?.account_email;
-  const itemResponse = await graphRequest(
-    `/me/drive/items/${encodeURIComponent(fileId)}?$select=id,name,size,parentReference`,
-    {},
-    accountEmail
-  );
-  const item = await itemResponse.json().catch(() => ({}));
-  if (!itemResponse.ok || item.name !== session.fileName || Number(item.size) !== session.size ||
-      item.parentReference?.id !== session.folderId) {
-    throw imageInputError("The uploaded file could not be verified in your OneDrive folder.");
-  }
-  const existingReceipt = await database.prepare(
-    "SELECT id FROM receipts WHERE onedrive_file_id = ? AND id != COALESCE(?, -1)"
-  ).get(fileId, receiptId);
-  if (existingReceipt) throw imageInputError("This uploaded file is already attached to another receipt.");
-  try {
-    const webUrl = await createOneDriveReceiptImageLink(fileId, accountEmail);
-    return {
-      fileId,
-      webUrl,
-      name: session.originalName,
-      type: session.type,
-      accountEmail
-    };
-  } catch (error) {
-    try {
-      await deleteOneDriveReceiptFile(fileId, accountEmail);
-    } catch (cleanupError) {
-      throw new Error(`${error instanceof Error ? error.message : "Could not create a OneDrive sharing link."} ${cleanupError instanceof Error ? cleanupError.message : "The uploaded image could not be cleaned up."}`);
-    }
-    throw error;
-  }
-}
-async function uploadReceiptImageChunk(request, response) {
-  const token = request.headers["x-receipt-upload-token"];
-  let session;
-  try {
-    session = readReceiptImageUploadToken(token, request.user.id);
-  } catch (error) {
-    const statusCode = error?.statusCode === 403 ? 403 : 400;
-    return response.status(statusCode).json({ error: error.message });
-  }
-  const range = request.headers["content-range"];
-  const match = typeof range === "string" && range.match(/^bytes (\d+)-(\d+)\/(\d+)$/);
-  const body = request.body;
-  if (!match || !Buffer.isBuffer(body)) {
-    return response.status(400).json({ error: "The attachment upload chunk is invalid." });
-  }
-  const start = Number(match[1]);
-  const end = Number(match[2]);
-  const total = Number(match[3]);
-  const chunkLength = end - start + 1;
-  if (total !== session.size || start < 0 || end < start || end >= total ||
-      chunkLength !== body.length || chunkLength > MAX_RECEIPT_IMAGE_CHUNK_BYTES ||
-      (start !== 0 && start % MAX_RECEIPT_IMAGE_CHUNK_BYTES !== 0) ||
-      (end !== total - 1 && chunkLength !== MAX_RECEIPT_IMAGE_CHUNK_BYTES)) {
-    return response.status(400).json({ error: "The attachment upload chunk range is invalid." });
-  }
-  try {
-    const upload = await fetch(session.uploadUrl, {
-      method: "PUT",
-      headers: {
-        "Content-Length": String(body.length),
-        "Content-Range": `bytes ${start}-${end}/${total}`
-      },
-      body,
-      cache: "no-store",
-      redirect: "error"
-    });
-    const result = await upload.json().catch(() => ({}));
-    if (!upload.ok && upload.status !== 202) {
-      return response.status(502).json({ error: result.error?.message || "OneDrive could not accept the attachment upload chunk." });
-    }
-    response.json({
-      complete: upload.status !== 202 && typeof result.id === "string",
-      fileId: typeof result.id === "string" ? result.id : null
-    });
-  } catch (error) {
-    response.status(502).json({ error: error instanceof Error ? error.message : "Could not send attachment chunk to OneDrive." });
-  }
+
 }
 async function uploadReceiptImage(dataUrl, originalName, displayName) {
   if (typeof dataUrl !== "string") return null;
@@ -679,52 +530,23 @@ async function uploadReceiptImage(dataUrl, originalName, displayName) {
   if (!process.env.MICROSOFT_CLIENT_ID || !process.env.MICROSOFT_CLIENT_SECRET) {
     throw imageInputError("Microsoft OneDrive credentials are not configured on the server.", 503);
   }
-  const accountEmail = (await getOneDriveAuth())?.account_email;
+  const accountEmail = (await database.prepare("SELECT account_email FROM onedrive_auth WHERE id=1").get())?.account_email;
+  if (!accountEmail) throw invalid("Connect the receipt OneDrive account first.",503);
   const folder = await ensureOneDriveUserReceiptFolder(displayName, accountEmail);
-  const safeName = String(originalName || "receipt-image").replace(/[^A-Za-z0-9._-]/g, "_").slice(-90) || "receipt-image";
+  if (!matchesType(buffer, match[1])) throw invalid("Invalid image content.");
+  const ext = match[1] === "image/jpeg" ? ".jpg" : "." + match[1].split("/")[1];
+  const safeName = path.parse(String(originalName || "receipt-image")).name.replace(/[^A-Za-z0-9_-]/g, "_").slice(-90) + ext;
   const filename = `${Date.now()}-${crypto.randomUUID()}-${safeName}`;
   const upload = await graphRequest(`/me/drive/items/${encodeURIComponent(folder.id)}:/${encodeURIComponent(filename)}:/content`,
     {method:"PUT",headers:{"Content-Type":match[1]},body:buffer}, accountEmail);
   const file = await upload.json();
-  if (!upload.ok) throw new Error(file.error?.message || "OneDrive attachment upload failed.");
-  if (typeof file.id !== "string" || !file.id) throw new Error("OneDrive did not return an uploaded file ID.");
-  try {
-    const sharing = await graphRequest(`/me/drive/items/${encodeURIComponent(file.id)}/createLink`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ type: "view", scope: "anonymous" })
-    }, accountEmail);
-    const sharingResult = await sharing.json().catch(() => ({}));
-    if (!sharing.ok) {
-      if (sharing.status === 400 || sharing.status === 403) {
-        const details = sharingResult.error?.message;
-        throw new Error(`Could not create an anonymous OneDrive link. Check the Microsoft 365 Anyone-link policy and Graph permissions.${details ? ` Microsoft says: ${details}` : ""}`);
-      }
-      throw new Error(sharingResult.error?.message || "Could not create a OneDrive attachment link.");
-    }
-    const imageUrl = sharingResult.link?.webUrl;
-    if (typeof imageUrl !== "string" || !imageUrl.startsWith("https://")) {
-      throw new Error("Microsoft did not return a valid OneDrive sharing link.");
-    }
-    const type = match[1];
-    const extension = type === "image/jpeg" ? ".jpg" : type === "image/png" ? ".png" :
-      type === "image/webp" ? ".webp" : ".gif";
-    const name = path.basename(String(originalName || `receipt${extension}`))
-      .replace(/[<>:"/\\|?*\u0000-\u001f]/g, "_").slice(0, 180);
-    return { fileId: file.id, webUrl: imageUrl, name: name || `receipt${extension}`, type, accountEmail };
-  } catch (error) {
-    try {
-      await deleteOneDriveReceiptFile(file.id, accountEmail);
-    } catch (cleanupError) {
-      throw new Error(`${error instanceof Error ? error.message : "Could not create a OneDrive sharing link."} ${cleanupError instanceof Error ? cleanupError.message : "The uploaded image could not be cleaned up."}`);
-    }
-    throw error;
-  }
+  if (!upload.ok || !file.id || file.name !== filename || file.size !== buffer.length || file.parentReference?.id !== folder.id) throw invalid("OneDrive attachment verification failed.",502);
+  return { fileId: file.id, webUrl: null, name: safeName, type: match[1], accountEmail };
 }
 
 const ZURICH_MICROSOFT_DOMAIN = "@zurichfinance.com.ph";
 const MAX_VISITATION_FILE_BYTES = 15 * 1024 * 1024;
-const MAX_VISITATION_FILE_CHUNK_BYTES = 2.5 * 1024 * 1024;
+
 const MAX_VISITATION_FILES = 10;
 const visitationImageTypes = new Map([
   [".jpg", { type: "image/jpeg", acceptedTypes: ["image/jpeg"] }],
@@ -812,28 +634,30 @@ async function getVisitationAccessToken(userId = null, accountEmail = null) {
       : "The client-visitation OneDrive is not connected. Ask an administrator to connect it.");
   }
   if (saved.access_token && Number(saved.expires_at) > Date.now() + 60000) return saved.access_token;
-  const body = new URLSearchParams({
-    client_id: process.env.MICROSOFT_CLIENT_ID || "",
-    client_secret: process.env.MICROSOFT_CLIENT_SECRET || "",
-    grant_type: "refresh_token",
-    refresh_token: saved.refresh_token,
-    scope: MICROSOFT_SCOPES
+  return refreshOnce("proof:" + requestedEmail, async () => {
+    const body = new URLSearchParams({
+      client_id: process.env.MICROSOFT_CLIENT_ID || "",
+      client_secret: process.env.MICROSOFT_CLIENT_SECRET || "",
+      grant_type: "refresh_token",
+      refresh_token: saved.refresh_token,
+      scope: MICROSOFT_SCOPES
+    });
+    const response = await microsoftFetch(`${MICROSOFT_AUTHORITY}/token`, {
+      method: "POST", headers: { "Content-Type": "application/x-www-form-urlencoded" },
+      body, cache: "no-store"
+    });
+    const data = await response.json();
+    if (!response.ok) throw new Error(data.error_description || data.error || "Could not refresh Microsoft access.");
+    await saveVisitationAccountTokens(data, saved.account_email);
+    return data.access_token;
   });
-  const response = await fetch(`${MICROSOFT_AUTHORITY}/token`, {
-    method: "POST", headers: { "Content-Type": "application/x-www-form-urlencoded" },
-    body, cache: "no-store"
-  });
-  const data = await response.json();
-  if (!response.ok) throw new Error(data.error_description || data.error || "Could not refresh Microsoft access.");
-  await saveVisitationAccountTokens(data, saved.account_email);
-  return data.access_token;
 }
 
 async function visitationGraphRequest(pathname, options = {}, userId = null, accountEmail = null) {
-  const token = await getVisitationAccessToken(userId, accountEmail);
+  const token = await requestToken("proof:" + (accountEmail || userId), () => getVisitationAccessToken(userId, accountEmail));
   const headers = new Headers(options.headers || {});
   headers.set("Authorization", `Bearer ${token}`);
-  return fetch(`https://graph.microsoft.com/v1.0${pathname}`, { ...options, headers, cache: "no-store" });
+  return microsoftFetch(`https://graph.microsoft.com/v1.0${pathname}`, { ...options, headers, cache: "no-store" });
 }
 
 const VISITATION_ONEDRIVE_FOLDER_NAME = "Client Proof of Visitation";
@@ -856,9 +680,8 @@ async function ensureVisitationDriveFolder(driveId, parentId, name, accountEmail
       }, null, accountEmail
     );
     if (created.status !== 409 && !created.ok) {
-      const result = await created.json().catch(() => ({}));
       throw imageInputError(
-        `Could not create the OneDrive folder "${name}" (HTTP ${created.status}): ${result.error?.message || "Microsoft rejected the request."}`,
+        `Could not create the OneDrive folder "${name}" (HTTP ${created.status}): ${created.status === 403 ? "Access denied" : "Microsoft rejected the request."}`,
         created.status === 403 ? 403 : 502
       );
     }
@@ -867,7 +690,7 @@ async function ensureVisitationDriveFolder(driveId, parentId, name, accountEmail
   const folder = await check.json().catch(() => ({}));
   if (!check.ok || !folder.folder || typeof folder.id !== "string" || folder.name !== name) {
     throw imageInputError(
-      `Could not access the OneDrive folder "${name}" (HTTP ${check.status}): ${folder.error?.message || "Microsoft did not return a valid folder."}`,
+      `Could not access the OneDrive folder "${name}" (HTTP ${check.status}): ${check.status === 403 ? "Access denied" : "Invalid folder."}`,
       check.status === 403 ? 403 : 502
     );
   }
@@ -879,7 +702,7 @@ async function ensureVisitationUserFolder(displayName, accountEmail) {
   const drive = await driveResponse.json().catch(() => ({}));
   if (!driveResponse.ok || typeof drive.id !== "string") {
     throw imageInputError(
-      `Could not access the proof OneDrive (HTTP ${driveResponse.status}): ${drive.error?.message || "Microsoft did not return a drive."}`,
+      `Could not access the proof OneDrive (HTTP ${driveResponse.status}): Invalid drive.`,
       driveResponse.status === 403 ? 403 : 502
     );
   }
@@ -887,7 +710,7 @@ async function ensureVisitationUserFolder(displayName, accountEmail) {
   const root = await rootResponse.json().catch(() => ({}));
   if (!rootResponse.ok || typeof root.id !== "string" || !root.folder) {
     throw imageInputError(
-      `Could not access the proof OneDrive root (HTTP ${rootResponse.status}): ${root.error?.message || "Microsoft did not return a folder."}`,
+      `Could not access the proof OneDrive root (HTTP ${rootResponse.status}): Invalid root.`,
       rootResponse.status === 403 ? 403 : 502
     );
   }
@@ -903,39 +726,6 @@ async function ensureVisitationUserFolder(displayName, accountEmail) {
     folderId: staffFolderId,
     path: `${VISITATION_ONEDRIVE_FOLDER_NAME}/${staffFolderName}`
   };
-}
-
-function signVisitationUploadToken(payload) {
-  const encoded = Buffer.from(JSON.stringify(payload)).toString("base64url");
-  const signature = crypto.createHmac("sha256", sessionSecret).update(encoded).digest("base64url");
-  return `${encoded}.${signature}`;
-}
-
-function readVisitationUploadToken(token, userId) {
-  if (typeof token !== "string") throw imageInputError("The image upload session is invalid. Please choose the images again.");
-  const [encoded, signature] = token.split(".");
-  if (!encoded || !signature) throw imageInputError("The image upload session is invalid. Please choose the images again.");
-  const expected = crypto.createHmac("sha256", sessionSecret).update(encoded).digest();
-  let actual;
-  try {
-    actual = Buffer.from(signature, "base64url");
-  } catch {
-    throw imageInputError("The image upload session is invalid. Please choose the images again.");
-  }
-  if (actual.length !== expected.length || !crypto.timingSafeEqual(actual, expected)) {
-    throw imageInputError("The image upload session is invalid. Please choose the images again.");
-  }
-  let payload;
-  try {
-    payload = JSON.parse(Buffer.from(encoded, "base64url").toString("utf8"));
-  } catch {
-    throw imageInputError("The image upload session is invalid. Please choose the images again.");
-  }
-  if (payload.userId !== userId) throw imageInputError("This image upload session belongs to another user.", 403);
-  if (!Number.isSafeInteger(payload.expiresAt) || payload.expiresAt <= Date.now()) {
-    throw imageInputError("The image upload session expired. Please choose the images again.");
-  }
-  return payload;
 }
 
 async function createVisitationUploadSession(request) {
@@ -967,7 +757,7 @@ async function createVisitationUploadSession(request) {
     {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ item: { "@microsoft.graph.conflictBehavior": "rename" } })
+      body: JSON.stringify({ item: { "@microsoft.graph.conflictBehavior": "fail" } })
     },
     null,
     accountEmail
@@ -975,7 +765,7 @@ async function createVisitationUploadSession(request) {
   const session = await sessionResponse.json().catch(() => ({}));
   if (!sessionResponse.ok || typeof session.uploadUrl !== "string") {
     throw imageInputError(
-      `Could not start the OneDrive upload session (HTTP ${sessionResponse.status}): ${session.error?.message || "Microsoft did not return an upload URL."}`,
+      `Could not start the OneDrive upload session (HTTP ${sessionResponse.status}): Missing upload session.`,
       sessionResponse.status === 403 ? 403 : 502
     );
   }
@@ -983,7 +773,7 @@ async function createVisitationUploadSession(request) {
   if (!Number.isSafeInteger(expiresAt) || expiresAt <= Date.now()) {
     throw new Error("Microsoft returned an invalid OneDrive upload session.");
   }
-  const uploadToken = signVisitationUploadToken({
+  return drive.remember("visitations", {
     uploadUrl: session.uploadUrl,
     fileName: filename,
     originalName: name.trim(),
@@ -997,7 +787,7 @@ async function createVisitationUploadSession(request) {
     accountEmail,
     expiresAt
   });
-  return { uploadToken, chunkSize: MAX_VISITATION_FILE_CHUNK_BYTES };
+
 }
 
 async function deleteVisitationFile(fileId, driveId, accountEmail, notFoundIsSuccess = true) {
@@ -1009,96 +799,6 @@ async function deleteVisitationFile(fileId, driveId, accountEmail, notFoundIsSuc
   );
   if (!response.ok && !(response.status === 404 && notFoundIsSuccess)) {
     throw new Error(`Could not remove the unused OneDrive image: ${await response.text()}`);
-  }
-}
-
-async function completeVisitationUpload(uploadToken, fileId, userId) {
-  const session = readVisitationUploadToken(uploadToken, userId);
-  if (typeof fileId !== "string" || !fileId || fileId.length > 1024) {
-    throw imageInputError("The uploaded OneDrive image could not be identified.");
-  }
-  const itemResponse = await visitationGraphRequest(
-    `/drives/${encodeURIComponent(session.driveId)}/items/${encodeURIComponent(fileId)}?$select=id,name,size,parentReference`,
-    {},
-    userId,
-    session.accountEmail
-  );
-  const item = await itemResponse.json().catch(() => ({}));
-  if (!itemResponse.ok || item.name !== session.fileName || Number(item.size) !== session.size ||
-      item.parentReference?.driveId !== session.driveId || item.parentReference?.id !== session.folderId) {
-    throw imageInputError("The uploaded image could not be verified in the OneDrive folder.");
-  }
-  const existingAttachment = await database.prepare(
-    "SELECT id FROM client_visitation_attachments WHERE file_id = ?"
-  ).get(fileId);
-  if (existingAttachment) {
-    try {
-      await deleteVisitationFile(fileId, session.driveId, session.accountEmail);
-    } catch (cleanupError) {
-      throw new Error(`This image is already attached to another record. ${cleanupError instanceof Error ? cleanupError.message : ""}`);
-    }
-    throw imageInputError("This image is already attached to another record.");
-  }
-  return {
-    fileId,
-    driveId: session.driveId,
-    webUrl: null,
-    name: session.originalName,
-    type: session.type,
-    size: session.size,
-    organizationUnitId: session.organizationUnitId,
-    accountEmail: session.accountEmail
-  };
-}
-
-async function uploadVisitationImageChunk(request, response) {
-  const token = request.headers["x-visitation-upload-token"];
-  let session;
-  try {
-    session = readVisitationUploadToken(token, request.user.id);
-  } catch (error) {
-    const statusCode = error?.statusCode === 403 ? 403 : 400;
-    return response.status(statusCode).json({ error: error.message });
-  }
-  const range = request.headers["content-range"];
-  const match = typeof range === "string" && range.match(/^bytes (\d+)-(\d+)\/(\d+)$/);
-  const body = request.body;
-  if (!match || !Buffer.isBuffer(body)) {
-    return response.status(400).json({ error: "The image upload chunk is invalid." });
-  }
-  const start = Number(match[1]);
-  const end = Number(match[2]);
-  const total = Number(match[3]);
-  const chunkLength = end - start + 1;
-  if (total !== session.size || start < 0 || end < start || end >= total ||
-      chunkLength !== body.length || chunkLength > MAX_VISITATION_FILE_CHUNK_BYTES ||
-      (start !== 0 && start % MAX_VISITATION_FILE_CHUNK_BYTES !== 0) ||
-      (end !== total - 1 && chunkLength !== MAX_VISITATION_FILE_CHUNK_BYTES)) {
-    return response.status(400).json({ error: "The image upload chunk range is invalid." });
-  }
-  try {
-    const upload = await fetch(session.uploadUrl, {
-      method: "PUT",
-      headers: {
-        "Content-Length": String(body.length),
-        "Content-Range": `bytes ${start}-${end}/${total}`
-      },
-      body,
-      cache: "no-store",
-      redirect: "error"
-    });
-    const result = await upload.json().catch(() => ({}));
-    if (!upload.ok && upload.status !== 202) {
-      return response.status(upload.status === 403 ? 403 : 502).json({
-        error: `OneDrive rejected the image upload chunk (HTTP ${upload.status}): ${result.error?.message || "Microsoft rejected the upload."}`
-      });
-    }
-    response.json({
-      complete: upload.status !== 202 && typeof result.id === "string",
-      fileId: typeof result.id === "string" ? result.id : null
-    });
-  } catch (error) {
-    response.status(502).json({ error: error instanceof Error ? error.message : "Could not send image chunk to OneDrive." });
   }
 }
 
@@ -1323,12 +1023,52 @@ function getFilters(request, fields, response) {
   return { values, clauses };
 }
 
-async function getReceiptRows(filters) {
-  const where = filters.clauses.length ? `WHERE ${filters.clauses.join(" AND ")}` : "";
-  return database.prepare(`
+function pageOptions(query, defaultSize) {
+  const limit = Number(query.limit ?? defaultSize);
+  if (!Number.isSafeInteger(limit) || limit < 1 || limit > 100) throw invalid("Page size must be 1 to 100.");
+  const options = { limit };
+  if (query.cursor !== undefined) {
+    const match = typeof query.cursor === "string" && /^(\d{4}-\d\d-\d\d)\.(\d+)$/.exec(query.cursor);
+    if (!match || !validDate(match[1]) || !Number.isSafeInteger(Number(match[2])) || Number(match[2]) < 1) {
+      throw invalid("Invalid page cursor.");
+    }
+    options.date = match[1];
+    options.id = Number(match[2]);
+  }
+  if (query.recordId !== undefined) {
+    options.recordId = Number(query.recordId);
+    if (!Number.isSafeInteger(options.recordId) || options.recordId < 1 || options.id) throw invalid("Invalid record.");
+  }
+  return options;
+}
+
+function pageFilter({clauses,values}, page, alias, date) {
+  const where = [...clauses];
+  const params = {...values, page_size:page.limit + 1};
+  if (page.date) {
+    where.push(`(${alias}.${date}, ${alias}.id) < (@page_date, @page_id)`);
+    Object.assign(params,{page_date:page.date,page_id:page.id});
+  }
+  if (page.recordId) {
+    where.push(alias + ".id = @record_id");
+    params.record_id = page.recordId;
+  }
+  return { where:where.join(" AND "), params };
+}
+
+function finishPage(rows, page, date) {
+  const hasMore = rows.length > page.limit;
+  if (hasMore) rows.pop();
+  const last = rows.at(-1);
+  return {hasMore, nextCursor:hasMore ? last[date] + "." + last.id : null};
+}
+
+async function getReceiptRows(db, filters, page) {
+  const { where, params } = pageFilter(filters, page, "r", "receipt_date");
+  return db.prepare(`
     SELECT r.id, CAST(r.receipt_date AS TEXT) AS receipt_date,
       r.si_or_number, r.particulars, r.particulars_category, r.particulars_detail, r.amount_cents,
-      r.custom_values, r.created_by, r.created_at, r.image_url, r.onedrive_file_id,
+      r.custom_values, r.created_by, r.created_at, r.revision, r.onedrive_file_id,
       r.attachment_name, r.attachment_type,
       COALESCE(u.display_name, r.created_by_name) AS creator_name,
       CASE
@@ -1340,9 +1080,9 @@ async function getReceiptRows(filters) {
     LEFT JOIN users u ON u.id = r.created_by
     LEFT JOIN organization_units ON organization_units.id = r.organization_unit_id
     LEFT JOIN organization_units organization_parent ON organization_parent.id = organization_units.parent_id
-    ${where}
-    ORDER BY r.receipt_date DESC, r.id DESC
-  `).all(filters.values);
+    WHERE ${where}
+    ORDER BY r.receipt_date DESC, r.id DESC LIMIT @page_size
+  `).all(params);
 }
 
 async function visibleFields() {
@@ -1455,27 +1195,45 @@ async function queryPermissionsForGroup(groupId) {
 app.disable("x-powered-by");
 
 function healthDetails() {
-  return {
-    status: startupError ? "degraded" : "ok",
-    service: "receipt-recorder",
-    version: process.env.VERCEL_GIT_COMMIT_SHA || process.env.VERCEL_GIT_COMMIT_REF || "local",
-    database: database
-      ? { configured: Boolean(database.remote), type: database.remote ? "postgresql" : "sqlite" }
-      : { configured: false, type: null },
-    environment: {
-      ACCOUNTING_PASSWORD: Boolean(process.env.ACCOUNTING_PASSWORD),
-      SESSION_SECRET: Boolean(process.env.SESSION_SECRET) && process.env.SESSION_SECRET.length >= 32,
-      SUPABASE_DB_URL: Boolean(process.env.SUPABASE_DB_URL || process.env.DATABASE_URL),
-      NODE_ENV: process.env.NODE_ENV || null,
-      VERCEL: Boolean(process.env.VERCEL)
-    },
-    error: startupError ? {
-      name: startupError.name,
-      message: startupError.message,
-      code: startupError.code || null
-    } : null
-  };
+  return { status: startupError ? "degraded" : "ok", service: "receipt-recorder" };
 }
+
+app.use(helmet({
+  contentSecurityPolicy: {
+    directives: {
+      defaultSrc: ["'self'"],
+      scriptSrc: ["'self'"],
+      styleSrc: ["'self'"],
+      imgSrc: ["'self'", "data:", ...sources, "https://*.svc.ms"],
+      connectSrc: ["'self'", ...sources],
+      objectSrc: ["'none'"],
+      baseUri: ["'self'"],
+      frameAncestors: ["'none'"],
+      upgradeInsecureRequests: isProduction ? [] : null
+    }
+  }
+}));
+app.get("/", (_request, response) => response.redirect(302, "/index.html"));
+const serveStatic = express.static(path.join(__dirname, "public"), {
+  etag: true,
+  setHeaders(res, file) {
+    res.set("Cache-Control", /\.(js|css)$/.test(file) && res.req.query.v
+      ? "public, max-age=31536000, immutable" : "no-cache");
+  }
+});
+app.use((req,res,next) => req.path.startsWith("/api/") ? next() : serveStatic(req,res,next));
+app.use("/api", require("./monitor").monitor, (req, res, next) => {
+  res.set("Cache-Control", "private, no-store");
+  res.set("Referrer-Policy", "no-referrer");
+  if (!["GET","HEAD","OPTIONS"].includes(req.method)) {
+    const origin = req.get("origin");
+    const expected = ((isProduction && process.env.APP_URL) || req.protocol + "://" + req.get("host")).replace(/\/$/, "");
+    if (req.get("sec-fetch-site") === "cross-site" || (origin && origin !== expected)) {
+      return res.status(403).json({error:"Cross-origin submission rejected."});
+    }
+  }
+  next();
+});
 
 app.get("/api/health", (_request, response) => response.status(startupError ? 503 : 200).json(healthDetails()));
 
@@ -1483,6 +1241,7 @@ app.get("/api/health/db", async (_request, response) => {
   if (startupError) return response.status(503).json(healthDetails());
   try {
     await ensureStorageInitialized();
+    await database.prepare("SELECT 1 FROM upload_sessions LIMIT 1").get();
     return response.json(healthDetails());
   } catch (_error) {
     return response.status(503).json(healthDetails());
@@ -1492,22 +1251,12 @@ app.get("/api/health/db", async (_request, response) => {
 app.use((_request, _response, next) => {
   ensureStorageInitialized().then(() => next(), next);
 });
-app.use(helmet({
-  contentSecurityPolicy: {
-    directives: {
-      defaultSrc: ["'self'"],
-      scriptSrc: ["'self'"],
-      styleSrc: ["'self'"],
-      imgSrc: ["'self'", "data:"],
-      connectSrc: ["'self'"],
-      objectSrc: ["'none'"],
-      baseUri: ["'self'"],
-      frameAncestors: ["'none'"],
-      upgradeInsecureRequests: isProduction ? [] : null
-    }
-  }
-}));
-app.use(express.json({ limit: "12mb" }));
+const parseJson = express.json({limit:"256kb"});
+const parseLegacyReceipt = express.json({limit:"4300kb"});
+app.use("/api", (req,res,next) => {
+  const receipt = /^\/receipts(?:\/\d+)?\/?$/.test(req.path) && ["PUT","POST"].includes(req.method);
+  return (receipt ? parseLegacyReceipt : parseJson)(req,res,next);
+});
 app.use((request, _response, next) => {
   const cookieHeader = request.headers.cookie || "";
   request.cookies = Object.fromEntries(cookieHeader.split(";").map((part) => {
@@ -1518,12 +1267,21 @@ app.use((request, _response, next) => {
   next();
 });
 app.use(authenticate);
-app.get("/", (_request, response) => response.redirect(302, "/index.html"));
-app.use(express.static(path.join(__dirname, "public"), { etag: true, maxAge: isProduction ? "1h" : 0 }));
+app.use("/api", (request, response, next) => {
+  if (request.user?.mustChangePassword &&
+      !["/auth/me", "/auth/logout", "/auth/change-password"].includes(request.path)) {
+    return response.status(403).json({ error: "Change your temporary password before using the workspace." });
+  }
+  next();
+});
+
 
 const loginLimiter = rateLimit({
   windowMs: 15 * 60 * 1000,
-  limit: process.env.NODE_ENV === "test" ? 100 : 10,
+  limit: 10,
+  skipSuccessfulRequests: true,
+  keyGenerator: req => require("express-rate-limit").ipKeyGenerator(req.ip) + ":" +
+    crypto.createHash("sha256").update(String(req.body?.username || "").trim().toLowerCase()).digest("hex"),
   standardHeaders: "draft-8",
   legacyHeaders: false,
   message: { error: "Too many sign-in attempts. Please try again in 15 minutes." }
@@ -1532,7 +1290,7 @@ const loginLimiter = rateLimit({
 app.get("/api/auth/me", requireAuth, (request, response) => response.json({ user: request.user }));
 
 app.get("/api/onedrive/status", requirePermission("users:manage"), async (_request, response) => {
-  const saved = await getOneDriveAuth();
+  const saved = await database.prepare("SELECT account_email FROM onedrive_auth WHERE id=1").get();
   response.json({
     configured: Boolean(process.env.MICROSOFT_CLIENT_ID && process.env.MICROSOFT_CLIENT_SECRET),
     connected: Boolean(saved),
@@ -1585,7 +1343,10 @@ app.get("/api/onedrive/callback", async (request, response) => {
     `visitation_storage_oauth_state=; Max-Age=0; Path=/; HttpOnly; SameSite=Lax${isProduction ? "; Secure" : ""}`
   ];
   response.setHeader("Set-Cookie", clearCookies);
-  if (oauthError) return response.status(400).send(`Microsoft sign-in failed: ${oauthError}`);
+  if (oauthError) return response.status(400).type("text").send("Microsoft sign-in failed.");
+  if (!isVisitationStorageFlow && !request.user?.permissions.includes("users:manage")) {
+    return response.status(request.user ? 403 : 401).send("Administrator sign-in required.");
+  }
   if (!code || !state || !savedState || state !== savedState) {
     return response.status(400).send("Invalid OneDrive sign-in state. Try connecting again.");
   }
@@ -1597,11 +1358,11 @@ app.get("/api/onedrive/callback", async (request, response) => {
     const body = new URLSearchParams({client_id:process.env.MICROSOFT_CLIENT_ID || "",
       client_secret:process.env.MICROSOFT_CLIENT_SECRET || "", grant_type:"authorization_code", code,
       redirect_uri:microsoftRedirectUri(request), scope:MICROSOFT_SCOPES});
-    const tokenResponse = await fetch(`${MICROSOFT_AUTHORITY}/token`, {method:"POST",
+    const tokenResponse = await microsoftFetch(`${MICROSOFT_AUTHORITY}/token`, {method:"POST",
       headers:{"Content-Type":"application/x-www-form-urlencoded"},body,cache:"no-store"});
     const tokens = await tokenResponse.json();
     if (!tokenResponse.ok) throw new Error(tokens.error_description || tokens.error || "Microsoft token exchange failed.");
-    const profileResponse = await fetch("https://graph.microsoft.com/v1.0/me?$select=mail,userPrincipalName",
+    const profileResponse = await microsoftFetch("https://graph.microsoft.com/v1.0/me?$select=mail,userPrincipalName",
       {headers:{Authorization:`Bearer ${tokens.access_token}`},cache:"no-store"});
     const profile = await profileResponse.json();
     if (!profileResponse.ok) throw new Error(profile.error?.message || "Could not verify Microsoft account.");
@@ -1631,54 +1392,39 @@ app.get("/api/onedrive/callback", async (request, response) => {
       response.redirect("/?onedrive=connected");
     }
   } catch (error) {
-    response.status(502).send(`Could not connect OneDrive: ${error instanceof Error ? error.message : "unknown error"}`);
+    response.status(502).send("Could not connect OneDrive. Check the account and application settings.");
   }
 });
 
-app.post(
-  "/api/visitations/image-upload-sessions",
-  requireAuth,
-  async (request, response) => {
-    try {
-      const session = await createVisitationUploadSession(request);
-      response.status(201).json(session);
-    } catch (error) {
-      const statusCode = [400, 403, 404, 503].includes(error?.statusCode) ? error.statusCode : 502;
-      response.status(statusCode).json({ error: error instanceof Error ? error.message : "Could not start the OneDrive image upload." });
+for (const kind of ["receipts", "visitations"]) {
+  const route = "/api/" + kind + "/image-upload-";
+  const receipt = kind === "receipts";
+  app.post(route + "sessions", requireAuth, async (req, res) => {
+    const create = receipt ? createReceiptImageUploadSession : createVisitationUploadSession;
+    res.status(201).json(await create(req));
+  });
+  async function sessionFor(req) {
+    const token = req.get(receipt ? "x-receipt-upload-token" : "x-visitation-upload-token") ||
+      req.body?.uploadToken || req.body?.imageUploadToken;
+    const session = await drive.load(token, kind, req.user.id);
+    if (session.receiptId) {
+      const row = await database.prepare("SELECT created_by,organization_unit_id FROM receipts WHERE id=?").get(session.receiptId);
+      if (!row || !userCan("receipts:edit_own", row, req.user) ||
+          !await userCanAccessOrganizationUnit(req.user.id, row.organization_unit_id)) throw invalid("Permission denied.", 403);
+    } else if (!req.user.permissions.includes(kind + ":create") ||
+        (session.organizationUnitId && (await getPrimaryOrganizationUnit(req.user.id))?.id !== session.organizationUnitId)) {
+      throw invalid("Upload permission changed.", 403);
     }
+    return session;
   }
-);
-
-app.put(
-  "/api/visitations/image-upload-chunks",
-  requireAuth,
-  express.raw({ type: "application/octet-stream", limit: `${MAX_VISITATION_FILE_CHUNK_BYTES}b` }),
-  uploadVisitationImageChunk
-);
-
-app.delete("/api/visitations/image-upload-sessions", requireAuth, async (request, response) => {
-  try {
-    const session = readVisitationUploadToken(request.body?.uploadToken, request.user.id);
-    if (request.body?.fileId) {
-      const fileId = request.body.fileId;
-      if (typeof fileId !== "string" || fileId.length > 1024) {
-        return response.status(400).json({ error: "The uploaded image could not be identified." });
-      }
-      await deleteVisitationFile(fileId, session.driveId, session.accountEmail);
-    } else {
-      const cancelled = await fetch(session.uploadUrl, {
-        method: "DELETE", cache: "no-store", redirect: "error"
-      });
-      if (!cancelled.ok && cancelled.status !== 404 && cancelled.status !== 410) {
-        return response.status(502).json({ error: "Could not cancel the incomplete image upload." });
-      }
-    }
-    response.json({ cancelled: true });
-  } catch (error) {
-    const statusCode = [400, 403].includes(error?.statusCode) ? error.statusCode : 502;
-    response.status(statusCode).json({ error: error instanceof Error ? error.message : "Could not clean up the image upload." });
-  }
-});
+  app.post(route + "status", requireAuth, async (req,res) => res.json(await drive.status(await sessionFor(req))));
+  app.put(route + "chunks", requireAuth, express.raw({ type:"application/octet-stream", limit: MAX_RECEIPT_IMAGE_CHUNK_BYTES }),
+    async (req,res) => drive.chunk(req, res, await sessionFor(req)));
+  app.delete(route + "sessions", requireAuth, async (req,res) => {
+    await drive.cancel(await sessionFor(req));
+    res.json({ cancelled:true });
+  });
+}
 
 app.get("/api/visitations/branches", requireAuth, async (_request, response) => {
   const branches = await database.prepare(`
@@ -1806,7 +1552,7 @@ app.get("/api/visitations", requireAuth, async (request, response) => {
   }
   const dateRange = readDateRange(request, response);
   if (!dateRange) return;
-  const filters = await getVisitationFilterUnits(request.user.id);
+  const filters = canFilter ? await getVisitationFilterUnits(request.user.id) : {areas:[], branches:[]};
   let selectedArea = null;
   if (request.query.areaId !== undefined && request.query.areaId !== "") {
     const areaId = request.query.areaId;
@@ -1874,10 +1620,18 @@ app.get("/api/visitations", requireAuth, async (request, response) => {
     values.filter_branch_id = selectedBranch.id;
     clauses.push("v.organization_unit_id = @filter_branch_id");
   }
-  const rows = await database.prepare(`
+  const page = pageOptions(request.query, 25);
+  const { where, params } = pageFilter({clauses, values}, page, "v", "visit_date");
+  const { rows, stats, totals, files } = await database.snapshot(async db => {
+    const totals = await db.prepare(`
+      SELECT COUNT(DISTINCT v.id) AS count, COUNT(a.id) AS images
+      FROM client_visitations v LEFT JOIN client_visitation_attachments a ON a.visitation_id=v.id
+      WHERE ${clauses.join(" AND ")}
+    `).get(values);
+    const rows = await db.prepare(`
     SELECT v.id, CAST(v.visit_date AS TEXT) AS visit_date,
       v.client_name, v.branch, v.contact_person, v.location, v.notes,
-      v.created_by, v.organization_unit_id, v.created_by_name, v.created_at, v.updated_at,
+      v.created_by, v.created_by_name, v.created_at,
       CASE
         WHEN organization_units.unit_type = 'branch'
           THEN organization_parent.name || ' / ' || organization_units.name
@@ -1886,16 +1640,24 @@ app.get("/api/visitations", requireAuth, async (request, response) => {
     FROM client_visitations v
     LEFT JOIN organization_units ON organization_units.id = v.organization_unit_id
     LEFT JOIN organization_units organization_parent ON organization_parent.id = organization_units.parent_id
-    WHERE ${clauses.join(" AND ")}
-    ORDER BY v.visit_date DESC, v.id DESC
-    LIMIT 200
-  `).all(values);
+    WHERE ${where}
+    ORDER BY v.visit_date DESC, v.id DESC LIMIT @page_size
+    `).all(params);
+    const stats = finishPage(rows, page, "visit_date");
+    const files = rows.length ? await db.prepare(`
+      SELECT visitation_id, id, name, mime_type, file_size FROM client_visitation_attachments
+      WHERE visitation_id IN (${rows.map(() => "?").join(",")}) ORDER BY visitation_id,id
+    `).all(...rows.map(row => row.id)) : [];
+    return {rows, stats, totals, files};
+  });
+  const grouped = new Map();
+  for (const file of files) {
+    if (!grouped.has(file.visitation_id)) grouped.set(file.visitation_id, []);
+    grouped.get(file.visitation_id).push(file);
+  }
   const visitations = [];
   for (const row of rows) {
-    const attachments = await database.prepare(`
-      SELECT id, file_id, drive_id, web_url, name, mime_type, file_size, account_email
-      FROM client_visitation_attachments WHERE visitation_id = ? ORDER BY id
-    `).all(row.id);
+    const attachments = grouped.get(row.id) || [];
     visitations.push({
       id: row.id,
       date: row.visit_date,
@@ -1917,9 +1679,131 @@ app.get("/api/visitations", requireAuth, async (request, response) => {
     });
   }
   response.json({
-    visitations,
+    visitations, ...stats, totalCount: Number(totals.count), totalImages: Number(totals.images),
     filters: canFilter ? filters : { areas: [], branches: [] }
   });
+});
+
+// Record an authorized removal in the same commit as the record change.
+// A partial Microsoft outage cannot leave a live proof pointing at a deleted file.
+function* queueRemovals(tx,files) {
+  const pending = [];
+  for (const file of files) {
+    const id = crypto.randomUUID();
+    yield tx.prepare("INSERT INTO file_removals(id,file_id,drive_id,account_email) VALUES(?,?,?,?)")
+      .run(id,file.file_id,file.drive_id || null,file.account_email);
+    pending.push(id);
+  }
+  return pending;
+}
+
+async function processRemoval(id) {
+  const file = await database.prepare("SELECT file_id,drive_id,account_email FROM file_removals WHERE id=?").get(id);
+  if (!file) return;
+  if (!file.account_email) throw Error("Storage account not configured.");
+  if (!await fileReferenced(file.file_id)) {
+    if (file.drive_id) await deleteVisitationFile(file.file_id,file.drive_id,file.account_email);
+    else await deleteOneDriveReceiptFile(file.file_id,file.account_email);
+  }
+  await database.prepare("DELETE FROM file_removals WHERE id=?").run(id);
+}
+
+async function finishRemoval(res,ids) {
+  try {
+    for (const id of ids) await processRemoval(id);
+    res.json({deleted:true});
+  } catch {
+    res.json({deleted:true,warning:"Record deleted. OneDrive cleanup is pending administrator review."});
+  }
+}
+
+app.reviewRemovals = async execute => {
+  const rows = await database.prepare("SELECT id FROM file_removals ORDER BY id LIMIT 100").all();
+  let completed = 0;
+  if (execute) for (const row of rows) {
+    try { await processRemoval(row.id); completed++; } catch { /* leave queued */ }
+  }
+  return {reviewed:rows.length,completed};
+};
+
+async function fileReferenced(fileId) {
+  return database.prepare(`
+    SELECT id FROM receipts WHERE onedrive_file_id=?
+    UNION ALL
+    SELECT id FROM client_visitation_attachments WHERE file_id=? LIMIT 1
+  `).get(fileId,fileId);
+}
+
+async function receiptFiles(req, id, unit) {
+  const { imageUploadToken, imageFileId, imageData, imageName } = req.body;
+  if (imageUploadToken) return [await drive.complete(imageUploadToken, "receipts", imageFileId, req.user.id, id, unit)];
+  if (imageData) return [await uploadReceiptImage(imageData, imageName, req.user.displayName)];
+  return [];
+}
+
+// One key per user, operation and logical submission. Store only the digest and ID.
+// Verify external files before taking a database connection or any write lock.
+async function submit(req, unit, verify, persist) {
+  const key = req.get("Idempotency-Key");
+  if (key !== undefined && !/^[\w.-]{8,128}$/.test(key)) throw invalid("Invalid idempotency key.");
+  const digest = value => crypto.createHash("sha256").update(value).digest("hex");
+  const requestKey = key && digest([req.user.id, req.method, req.path, key].join(":"));
+  const fingerprint = key && digest(JSON.stringify(req.body));
+  const previous = db => db.prepare("SELECT fingerprint,record_id FROM submissions WHERE request_key=?").get(requestKey);
+  const replay = row => {
+    if (row.fingerprint !== fingerprint) throw invalid("Submission key already used for different data.", 409);
+    return {id:row.record_id, replay:true};
+  };
+  if (key) {
+    const row = await previous(database);
+    if (row) return replay(row);
+  }
+  let files;
+  try { files = await verify(); }
+  catch (error) {
+    const row = key && await previous(database);
+    if (row) return replay(row);
+    throw error;
+  }
+  return database.atomic(function* (tx) {
+    if (key) {
+      const inserted = yield tx.prepare(`INSERT INTO submissions(request_key,fingerprint)
+        VALUES(?,?) ON CONFLICT(request_key) DO NOTHING RETURNING request_key`).get(requestKey,fingerprint);
+      if (!inserted) return replay(yield previous(tx));
+    }
+    const lock = tx.remote ? " FOR SHARE" : "";
+    const current = yield tx.prepare(`SELECT u.session_version, g.permissions_json FROM users u
+      JOIN groups g ON g.id=u.group_id WHERE u.id=? AND u.active=1${lock}`).get(req.user.id);
+    if (!current || current.session_version !== req.sessionVersion ||
+        JSON.stringify(JSON.parse(current.permissions_json)) !== JSON.stringify(req.user.permissions)) {
+      throw invalid("Your session permissions changed. Refresh and try again.",403);
+    }
+    if (unit && !(yield tx.prepare("SELECT 1 FROM user_organization_units WHERE user_id=? AND organization_unit_id=? AND is_primary=1" + lock).get(req.user.id, unit))) {
+      throw invalid("Your primary unit changed. Refresh and try again.",403);
+    }
+    for (const file of files) {
+      if (file.sessionId) {
+        const claim = yield tx.prepare("UPDATE upload_sessions SET state='attached',details='' WHERE id=? AND state='pending' AND expires_at>?").run(file.sessionId, Date.now());
+        if (!claim.changes) throw invalid("Upload expired or already attached.",409);
+      }
+      const duplicate = yield tx.prepare(file.driveId
+        ? "SELECT id FROM client_visitation_attachments WHERE file_id=? LIMIT 1"
+        : "SELECT id FROM receipts WHERE onedrive_file_id=? LIMIT 1").get(file.fileId);
+      if (duplicate) throw invalid("File already attached.",409);
+    }
+    const id = yield* persist(tx,files);
+    if (key) yield tx.prepare("UPDATE submissions SET record_id=? WHERE request_key=?").run(id,requestKey);
+    return {id, replay:false};
+  });
+}
+
+// Direct transport cannot be observed by Express. Accept only bounded counters.
+app.post("/api/transfers/outcome", requireAuth, (req,res) => {
+  const { increment } = require("./monitor");
+  const retries = Number(req.body?.retries);
+  if (Number.isInteger(retries) && retries > 0 && retries <= 32) increment("retries",retries);
+  if (req.body?.failed === true) increment("uploadFailures");
+  res.status(204).end();
 });
 
 app.post("/api/visitations", requirePermission("visitations:create"), async (request, response) => {
@@ -1936,7 +1820,7 @@ app.post("/api/visitations", requirePermission("visitations:create"), async (req
   const contactPerson = typeof request.body?.contactPerson === "string" ? request.body.contactPerson.trim() : "";
   const location = typeof request.body?.location === "string" ? request.body.location.trim() : "";
   const notes = typeof request.body?.notes === "string" ? request.body.notes.trim() : "";
-  const uploadInputs = Array.isArray(request.body?.attachments) ? request.body.attachments.slice(0, MAX_VISITATION_FILES) : [];
+  const uploadInputs = Array.isArray(request.body?.attachments) ? request.body.attachments : [];
   if (!validDate(visitDate)) return response.status(400).json({ error: "Enter a valid visit date." });
   if (clientName.length > 160) return response.status(400).json({ error: "Client name must be 160 characters or fewer." });
   if (branchName.length > 80) return response.status(400).json({ error: "Organization unit name must be 80 characters or fewer." });
@@ -1944,17 +1828,17 @@ app.post("/api/visitations", requirePermission("visitations:create"), async (req
     return response.status(400).json({ error: "One or more visit details are too long." });
   }
   if (!uploadInputs.length) return response.status(400).json({ error: "Upload at least one proof image." });
-  const attachments = [];
-  try {
+  if (uploadInputs.length > MAX_VISITATION_FILES || new Set(uploadInputs.map(a => a?.fileId)).size !== uploadInputs.length) {
+    throw invalid("Choose up to ten distinct proof images.");
+  }
+  const saved = await submit(request, primaryUnit.id, async () => {
+    const attachments = [];
     for (const input of uploadInputs) {
-      attachments.push(await completeVisitationUpload(
-        input?.uploadToken, input?.fileId, request.user.id
-      ));
+      attachments.push(await drive.complete(input?.uploadToken, "visitations", input?.fileId, request.user.id, undefined, primaryUnit.id));
     }
-    if (attachments.some((attachment) => attachment.organizationUnitId !== primaryUnit.id)) {
-      throw imageInputError("Your primary organization unit changed during upload. Please upload the proof images again.", 403);
-    }
-    const visitationResult = await database.prepare(`
+    return attachments;
+  }, function* (tx, attachments) {
+    const visitationResult = yield tx.prepare(`
       INSERT INTO client_visitations (
         visit_date, client_name, branch, contact_person, location, notes,
         created_by, organization_unit_id, created_by_name
@@ -1966,7 +1850,7 @@ app.post("/api/visitations", requirePermission("visitations:create"), async (req
     );
     const visitationId = Number(visitationResult.lastInsertRowid);
     for (const attachment of attachments) {
-      await database.prepare(`
+      yield tx.prepare(`
         INSERT INTO client_visitation_attachments (
           visitation_id, file_id, drive_id, web_url, name, mime_type, file_size, account_email
         )
@@ -1976,20 +1860,9 @@ app.post("/api/visitations", requirePermission("visitations:create"), async (req
         attachment.name, attachment.type, attachment.size, attachment.accountEmail
       );
     }
-    response.status(201).json({ id: visitationId, attachments: attachments.length });
-  } catch (error) {
-    for (const attachment of attachments) {
-      try {
-        await deleteVisitationFile(attachment.fileId, attachment.driveId, attachment.accountEmail);
-      } catch (cleanupError) {
-        console.error("Could not clean up OneDrive image after visitation save failure:", cleanupError);
-      }
-    }
-    const statusCode = error?.statusCode === 400 || error?.statusCode === 403 || error?.statusCode === 503 ? error.statusCode : 502;
-    return response.status(statusCode).json({
-      error: error instanceof Error ? error.message : "Could not save the client visitation proof."
-    });
-  }
+    return visitationId;
+  });
+  response.status(201).json({ id: saved.id, attachments: uploadInputs.length });
 });
 
 app.get("/api/visitations/:id/attachments/:attachmentId", requireAuth, async (request, response) => {
@@ -2000,7 +1873,7 @@ app.get("/api/visitations/:id/attachments/:attachmentId", requireAuth, async (re
   }
   const row = await database.prepare(`
     SELECT v.id, v.created_by, v.organization_unit_id, a.file_id, a.drive_id,
-      a.name, a.mime_type, a.account_email
+      a.account_email
     FROM client_visitations v
     JOIN client_visitation_attachments a ON a.visitation_id = v.id AND a.id = ?
     WHERE v.id = ?
@@ -2012,26 +1885,7 @@ app.get("/api/visitations/:id/attachments/:attachmentId", requireAuth, async (re
   const canRead = request.user.permissions.includes("visitations:read_all") ||
     (request.user.permissions.includes("visitations:read_own") && row.created_by === request.user.id);
   if (!canRead) return response.status(403).json({ error: "Your user group cannot view this visitation image." });
-  try {
-    const file = await visitationGraphRequest(
-      `/drives/${encodeURIComponent(row.drive_id)}/items/${encodeURIComponent(row.file_id)}/content`,
-      {}, null, row.account_email
-    );
-    if (!file.ok) {
-      const result = await file.json().catch(() => ({}));
-      return response.status(502).json({
-        error: result.error?.message || `Could not load image from OneDrive (HTTP ${file.status}).`
-      });
-    }
-    const name = (row.name || "visitation-image").replace(/[<>:"/\\|?*\u0000-\u001f]/g, "_");
-    response.setHeader("Content-Type", row.mime_type || file.headers.get("content-type") || "application/octet-stream");
-    response.setHeader("Content-Disposition", `inline; filename*=UTF-8''${encodeURIComponent(name)}`);
-    response.setHeader("Cache-Control", "private, no-store");
-    response.setHeader("X-Content-Type-Options", "nosniff");
-    response.send(Buffer.from(await file.arrayBuffer()));
-  } catch (error) {
-    response.status(502).json({ error: error instanceof Error ? error.message : "Could not load visitation image." });
-  }
+  await drive.download(request, response, {driveId:row.drive_id, accountEmail:row.account_email}, row.file_id);
 });
 
 app.delete("/api/visitations/:id", requireAuth, async (request, response) => {
@@ -2054,81 +1908,29 @@ app.delete("/api/visitations/:id", requireAuth, async (request, response) => {
     SELECT id, file_id, drive_id, account_email
     FROM client_visitation_attachments WHERE visitation_id = ?
   `).all(visitationId);
-  for (const attachment of attachments) {
-    try {
-      await deleteVisitationFile(attachment.file_id, attachment.drive_id, attachment.account_email);
-    } catch (error) {
-      return response.status(502).json({
-        error: error instanceof Error ? error.message : "Could not delete the OneDrive images."
-      });
-    }
-  }
-  await database.prepare("DELETE FROM client_visitations WHERE id = ?").run(visitationId);
-  response.json({ deleted: true });
+  const pending = await database.atomic(function* (tx) {
+    const removed = yield tx.prepare("DELETE FROM client_visitations WHERE id = ?").run(visitationId);
+    if (!removed.changes) throw invalid("Visitation already removed.",409);
+    return yield* queueRemovals(tx,attachments);
+  });
+  await finishRemoval(response,pending);
 });
 
-app.post("/api/receipts/image-upload-sessions", requireAuth, async (request, response) => {
-  try {
-    const session = await createReceiptImageUploadSession(request);
-    response.status(201).json(session);
-  } catch (error) {
-    const statusCode = [400, 403, 404, 503].includes(error?.statusCode) ? error.statusCode : 502;
-    response.status(statusCode).json({ error: error instanceof Error ? error.message : "Could not start the OneDrive attachment upload." });
-  }
+const ipLimiter = rateLimit({
+  windowMs: 15 * 60 * 1000, limit: 500, skipSuccessfulRequests: true,
+  standardHeaders: "draft-8", legacyHeaders: false,
+  message: { error:"Too many attempts. Try again later." }
 });
-
-app.put(
-  "/api/receipts/image-upload-chunks",
-  requireAuth,
-  express.raw({ type: "application/octet-stream", limit: `${MAX_RECEIPT_IMAGE_CHUNK_BYTES}b` }),
-  uploadReceiptImageChunk
-);
-
-app.delete("/api/receipts/image-upload-sessions", requireAuth, async (request, response) => {
-  try {
-    const session = readReceiptImageUploadToken(request.body?.uploadToken, request.user.id);
-    if (request.body?.fileId) {
-      const fileId = request.body.fileId;
-      if (typeof fileId !== "string" || fileId.length > 1024) {
-        return response.status(400).json({ error: "The uploaded OneDrive attachment could not be identified." });
-      }
-      const itemResponse = await graphRequest(
-        `/me/drive/items/${encodeURIComponent(fileId)}?$select=id,name,size,parentReference`,
-        {},
-        session.accountEmail
-      );
-      const item = await itemResponse.json().catch(() => ({}));
-      if (itemResponse.status === 404) return response.json({ cancelled: true });
-      const attachedReceipt = await database.prepare(
-        "SELECT id FROM receipts WHERE onedrive_file_id = ?"
-      ).get(fileId);
-      if (attachedReceipt) return response.json({ cancelled: true, attached: true });
-      if (!itemResponse.ok || item.name !== session.fileName ||
-          item.parentReference?.id !== session.folderId) {
-        return response.status(400).json({ error: "The uploaded image could not be verified for cleanup." });
-      }
-      await deleteOneDriveReceiptFile(fileId, session.accountEmail);
-    } else {
-      const cancelled = await fetch(session.uploadUrl, { method: "DELETE", cache: "no-store", redirect: "error" });
-      if (!cancelled.ok && cancelled.status !== 404 && cancelled.status !== 410) {
-        return response.status(502).json({ error: "Could not cancel the incomplete OneDrive attachment upload." });
-      }
-    }
-    response.json({ cancelled: true });
-  } catch (error) {
-    const statusCode = [400, 403].includes(error?.statusCode) ? error.statusCode : 502;
-    response.status(statusCode).json({ error: error instanceof Error ? error.message : "Could not clean up the OneDrive attachment upload." });
-  }
-});
-
-app.post("/api/auth/login", loginLimiter, async (request, response) => {
+app.post("/api/auth/login", ipLimiter, loginLimiter, async (request, response) => {
   const username = typeof request.body?.username === "string" ? request.body.username.trim() : "";
   const password = typeof request.body?.password === "string" ? request.body.password : "";
   const row = await database.prepare(`
-    SELECT u.id, u.password_salt, u.password_hash, u.session_version, u.active
-    FROM users u WHERE u.username = ? COLLATE NOCASE
+    SELECT u.id, u.password_salt, u.password_hash, u.session_version, u.active,
+      u.username, u.display_name, u.group_id, u.must_change_password, g.name AS group_name, g.permissions_json
+    FROM users u JOIN groups g ON g.id=u.group_id WHERE u.username = ? COLLATE NOCASE
   `).get(username);
-  const passwordHash = crypto.scryptSync(password, row?.password_salt || "receipt-recorder-invalid-user", 64);
+  if (password.length > 1024) throw invalid("Invalid password.",401);
+  const passwordHash = await scrypt(password, row?.password_salt || "receipt-recorder-invalid-user", 64);
   const expectedHash = Buffer.from(row?.password_hash || "0".repeat(128), "hex");
   const valid = passwordHash.length === expectedHash.length && crypto.timingSafeEqual(passwordHash, expectedHash);
   if (!row?.active || !valid) return response.status(401).json({ error: "Incorrect username or password, or this account is disabled." });
@@ -2138,7 +1940,7 @@ app.post("/api/auth/login", loginLimiter, async (request, response) => {
   response.setHeader("Set-Cookie", [
     `${sessionCookie}=${sessionValue}; Max-Age=28800; Path=/; HttpOnly; SameSite=Lax${isProduction ? "; Secure" : ""}`
   ]);
-  response.json({ user: safeUser(await findUserById(row.id)) });
+  response.json({ user: safeUser(row) });
 });
 
 app.post("/api/auth/logout", (_request, response) => {
@@ -2157,30 +1959,24 @@ app.post("/api/auth/change-password", requireAuth, async (request, response) => 
     return response.status(400).json({ error: "New passwords must be at least 10 characters and no more than 200 characters." });
   }
   const current = await database.prepare("SELECT password_salt, password_hash FROM users WHERE id = ?").get(request.user.id);
-  const candidateHash = crypto.scryptSync(password, current.password_salt, 64);
+  if (!current) throw invalid("Sign in again.",401);
+  const candidateHash = await scrypt(password, current.password_salt, 64);
   const currentHash = Buffer.from(current.password_hash, "hex");
   if (candidateHash.length === currentHash.length && crypto.timingSafeEqual(candidateHash, currentHash)) {
     return response.status(400).json({ error: "Choose a password different from your temporary password." });
   }
-  const credentials = hashPassword(password);
-  await database.prepare(`
+  const credentials = await hashPassword(password);
+  const changed = await database.prepare(`
     UPDATE users
     SET password_salt = ?, password_hash = ?, must_change_password = 0,
       session_version = session_version + 1
-    WHERE id = ?
-  `).run(credentials.salt, credentials.hash, request.user.id);
+    WHERE id = ? AND session_version = ? AND must_change_password = 1
+  `).run(credentials.salt, credentials.hash, request.user.id, request.sessionVersion);
+  if (!changed.changes) throw invalid("This password was already changed. Sign in again.",409);
   response.setHeader("Set-Cookie", [
     `${sessionCookie}=; Max-Age=0; Path=/; HttpOnly; SameSite=Lax${isProduction ? "; Secure" : ""}`
   ]);
   response.json({ updated: true, username: request.user.username });
-});
-
-app.use("/api", (request, response, next) => {
-  if (request.user?.mustChangePassword &&
-      !["/auth/me", "/auth/logout", "/auth/change-password"].includes(request.path)) {
-    return response.status(403).json({ error: "Change your temporary password before using the workspace." });
-  }
-  next();
 });
 
 app.get("/api/groups", requireAuth, async (_request, response) => {
@@ -2230,9 +2026,20 @@ app.get("/api/particulars", requireAuth, async (_request, response) => {
 });
 
 app.get("/api/receipts", requireAuth, async (request, response) => {
-  const filters = getFilters(request, await visibleFields(), response);
+  const fields = Object.keys(request.query).some(k => k.startsWith("cf_")) ? await visibleFields() : [];
+  const filters = getFilters(request, fields, response);
   if (!filters) return;
-  const receipts = (await getReceiptRows(filters)).map((row) => ({
+  const page = pageOptions(request.query, 50);
+  const {totals, rows} = await database.snapshot(async db => {
+    const totals = await db.prepare(`
+      SELECT COUNT(*) AS count, COALESCE(SUM(r.amount_cents),0) AS cents
+      FROM receipts r ${filters.values.filter_group_id !== undefined ? "LEFT JOIN users u ON u.id=r.created_by" : ""}
+      WHERE ${filters.clauses.join(" AND ")}
+    `).get(filters.values);
+    return {totals, rows:await getReceiptRows(db, filters, page)};
+  });
+  const stats = finishPage(rows, page, "receipt_date");
+  const receipts = rows.map((row) => ({
     id: row.id,
     date: row.receipt_date,
     siOrNumber: row.si_or_number,
@@ -2241,7 +2048,8 @@ app.get("/api/receipts", requireAuth, async (request, response) => {
     particularsDetail: row.particulars_detail,
     amount: row.amount_cents / 100,
     customValues: JSON.parse(row.custom_values),
-    imageUrl: row.image_url,
+    revision: row.revision,
+    imageUrl: row.onedrive_file_id ? "/api/receipts/" + row.id + "/image" : null,
     hasImage: Boolean(row.onedrive_file_id),
     hasAttachment: Boolean(row.onedrive_file_id),
     attachmentName: row.attachment_name,
@@ -2253,7 +2061,7 @@ app.get("/api/receipts", requireAuth, async (request, response) => {
     canEdit: userCan("receipts:edit_own", row, request.user),
     canDelete: userCan("receipts:delete_own", row, request.user)
   }));
-  response.json({ receipts });
+  response.json({receipts, ...stats, totalCount:Number(totals.count), totalAmount:Number(totals.cents)/100});
 });
 
 app.post("/api/receipts", requirePermission("receipts:create"), async (request, response) => {
@@ -2264,29 +2072,21 @@ app.post("/api/receipts", requirePermission("receipts:create"), async (request, 
     });
   }
   const { date, siOrNumber, amount } = request.body || {};
-  const amountNumber = typeof amount === "number" ? amount : Number(amount);
+  const amountNumber = typeof amount === "number" || typeof amount === "string" ? Number(amount) : NaN;
   if (!validDate(date)) return response.status(400).json({ error: "Enter a valid receipt date." });
   if (typeof siOrNumber !== "string" || !siOrNumber.trim() || siOrNumber.trim().length > 80) {
     return response.status(400).json({ error: "SI/OR number is required and must be 80 characters or fewer." });
   }
   const particularsResult = await validateParticularsInput(request.body);
   if (particularsResult.error) return response.status(400).json({ error: particularsResult.error });
-  if (!Number.isFinite(amountNumber) || amountNumber <= 0 || amountNumber > 1000000000) {
+  if (!Number.isFinite(amountNumber) || Math.round(amountNumber * 100) < 1 || amountNumber > 1000000000) {
     return response.status(400).json({ error: "Amount must be greater than zero and no more than 1,000,000,000." });
   }
   const customResult = validateCustomValues(request.body?.customValues || {}, await visibleFields());
   if (customResult.error) return response.status(400).json({ error: customResult.error });
 
-  let uploadedImage = null;
-  try {
-    if (request.body?.imageUploadToken) {
-      uploadedImage = await completeReceiptImageUpload(
-        request.body.imageUploadToken, request.body.imageFileId, request.user.id, null
-      );
-    } else if (request.body?.imageData) {
-      uploadedImage = await uploadReceiptImage(request.body.imageData, request.body.imageName, request.user.displayName);
-    }
-    const result = await database.prepare(`
+  const saved = await submit(request, primaryUnit.id, () => receiptFiles(request, null, primaryUnit.id), function* (tx, [uploadedImage]) {
+    const result = yield tx.prepare(`
       INSERT INTO receipts (
         receipt_date, si_or_number, particulars, particulars_category, particulars_detail,
         amount_cents, custom_values, created_by, organization_unit_id, created_by_name, image_url, onedrive_file_id,
@@ -2309,29 +2109,16 @@ app.post("/api/receipts", requirePermission("receipts:create"), async (request, 
       attachment_name: uploadedImage?.name || null,
       attachment_type: uploadedImage?.type || null
     });
-    response.status(201).json({ id: Number(result.lastInsertRowid), imageUrl: uploadedImage?.webUrl || null });
-  } catch (error) {
-    if (uploadedImage?.fileId) {
-      try {
-        await deleteOneDriveReceiptFile(uploadedImage.fileId, uploadedImage.accountEmail);
-      } catch (cleanupError) {
-        console.error("Could not clean up OneDrive attachment after receipt save failure:", cleanupError);
-        return response.status(502).json({
-          error: "Could not save the receipt or remove its uploaded OneDrive attachment. Contact an administrator."
-        });
-      }
-    }
-    const statusCode = error?.statusCode === 400 || error?.statusCode === 503 ? error.statusCode : 502;
-    response.status(statusCode).json({error:error instanceof Error ? error.message : "Could not save receipt attachment."});
-  }
+    return Number(result.lastInsertRowid);
+  });
+  response.status(201).json({ id:saved.id, imageUrl:null });
 });
 
 app.get("/api/receipts/:id/image", requireAuth, async (request, response) => {
   const id = Number(request.params.id);
   if (!Number.isSafeInteger(id) || id <= 0) return response.status(400).json({error:"Select a valid receipt."});
   const receipt = await database.prepare(`
-    SELECT id, created_by, organization_unit_id, onedrive_file_id, onedrive_account_email,
-      attachment_name, attachment_type
+    SELECT id, created_by, organization_unit_id, onedrive_file_id, onedrive_account_email
     FROM receipts WHERE id = ?
   `).get(id);
   if (!receipt) return response.status(404).json({error:"Receipt not found."});
@@ -2342,38 +2129,15 @@ app.get("/api/receipts/:id/image", requireAuth, async (request, response) => {
   if (!userCan("receipts:read_own", receipt, request.user)) {
     return response.status(403).json({error:"Your user group cannot view this receipt attachment."});
   }
-  try {
-    const file = await graphRequest(
-      `/me/drive/items/${encodeURIComponent(receipt.onedrive_file_id)}/content`,
-      {},
-      receipt.onedrive_account_email
-    );
-    if (!file.ok) {
-      const result = await file.json().catch(() => ({}));
-      return response.status(502).json({
-        error: result.error?.message || `Could not load attachment from OneDrive (HTTP ${file.status}).`
-      });
-    }
-    const contentType = receipt.attachment_type || file.headers.get("content-type") || "application/octet-stream";
-    const isImage = contentType.startsWith("image/");
-    const name = (receipt.attachment_name || "receipt-attachment")
-      .replace(/[<>:"/\\|?*\u0000-\u001f]/g, "_");
-    response.setHeader("Content-Type", contentType);
-    response.setHeader("Content-Disposition", isImage
-      ? "inline"
-      : `attachment; filename*=UTF-8''${encodeURIComponent(name)}`);
-    response.setHeader("Cache-Control","private, no-store");
-    response.setHeader("X-Content-Type-Options","nosniff");
-    response.send(Buffer.from(await file.arrayBuffer()));
-  } catch (error) { response.status(502).json({error:error instanceof Error ? error.message : "Could not load attachment."}); }
+  await drive.download(request, response, {accountEmail:receipt.onedrive_account_email}, receipt.onedrive_file_id);
 });
 
 app.put("/api/receipts/:id", requireAuth, async (request, response) => {
   const receiptId = Number(request.params.id);
   if (!Number.isSafeInteger(receiptId) || receiptId <= 0) return response.status(400).json({ error: "Select a valid receipt." });
   const receipt = await database.prepare(`
-    SELECT id, created_by, image_url, onedrive_file_id, onedrive_account_email,
-      attachment_name, attachment_type, particulars_category, organization_unit_id
+    SELECT id, created_by, revision, onedrive_file_id, onedrive_account_email,
+      custom_values, particulars_category, organization_unit_id
     FROM receipts WHERE id = ?
   `).get(receiptId);
   if (!receipt) return response.status(404).json({ error: "Receipt not found." });
@@ -2384,41 +2148,50 @@ app.put("/api/receipts/:id", requireAuth, async (request, response) => {
     return response.status(403).json({ error: "Your user group cannot edit this receipt." });
   }
   const { date, siOrNumber, amount } = request.body || {};
-  const amountNumber = typeof amount === "number" ? amount : Number(amount);
+  const amountNumber = typeof amount === "number" || typeof amount === "string" ? Number(amount) : NaN;
   if (!validDate(date)) return response.status(400).json({ error: "Enter a valid receipt date." });
   if (typeof siOrNumber !== "string" || !siOrNumber.trim() || siOrNumber.trim().length > 80) {
     return response.status(400).json({ error: "SI/OR number is required and must be 80 characters or fewer." });
   }
   const particularsResult = await validateParticularsInput(request.body, receipt.particulars_category || "");
   if (particularsResult.error) return response.status(400).json({ error: particularsResult.error });
-  if (!Number.isFinite(amountNumber) || amountNumber <= 0 || amountNumber > 1000000000) {
+  if (!Number.isFinite(amountNumber) || Math.round(amountNumber * 100) < 1 || amountNumber > 1000000000) {
     return response.status(400).json({ error: "Amount must be greater than zero and no more than 1,000,000,000." });
   }
-  const customResult = validateCustomValues(request.body?.customValues || {}, await visibleFields());
+  const activeFields = await visibleFields();
+  const customResult = validateCustomValues(request.body?.customValues || {}, activeFields);
   if (customResult.error) return response.status(400).json({ error: customResult.error });
-  let uploadedImage = null;
-  try {
-    if (request.body?.imageUploadToken) {
-      uploadedImage = await completeReceiptImageUpload(
-        request.body.imageUploadToken, request.body.imageFileId, request.user.id, receiptId
-      );
-    } else if (request.body?.imageData) {
-      uploadedImage = await uploadReceiptImage(request.body.imageData, request.body.imageName, request.user.displayName);
+  const archived = JSON.parse(receipt.custom_values);
+  for (const field of activeFields) delete archived[field.id];
+  Object.assign(customResult.values, archived);
+  let pendingRemoval;
+  const saved = await submit(request, undefined, () => receiptFiles(request, receiptId), function* (tx, [uploadedImage]) {
+    if (request.body.revision != null && request.body.revision !== receipt.revision) {
+      throw invalid("This receipt changed. Refresh before editing it again.",409);
     }
-    await database.prepare(`
+    if (receipt.organization_unit_id != null) {
+      const allowed = yield tx.prepare(`
+        WITH RECURSIVE scope(id) AS (
+          SELECT organization_unit_id FROM user_organization_units WHERE user_id=?
+          UNION SELECT o.id FROM organization_units o JOIN scope s ON o.parent_id=s.id
+        ) SELECT 1 FROM scope WHERE id=?
+      `).get(request.user.id, receipt.organization_unit_id);
+      if (!allowed) throw invalid("Your organization assignment changed.", 403);
+    }
+    const result = yield tx.prepare(`
       UPDATE receipts
       SET receipt_date = @date, si_or_number = @si_or_number, particulars = @particulars,
         particulars_category = @particulars_category, particulars_detail = @particulars_detail,
         amount_cents = @amount_cents, custom_values = @custom_values,
-        image_url = COALESCE(@image_url, image_url),
+        image_url = CASE WHEN @replace_image = 1 THEN NULL ELSE image_url END,
         onedrive_file_id = COALESCE(@onedrive_file_id, onedrive_file_id),
         onedrive_account_email = COALESCE(@onedrive_account_email, onedrive_account_email),
         attachment_name = COALESCE(@attachment_name, attachment_name),
         attachment_type = COALESCE(@attachment_type, attachment_type),
-        updated_at = CURRENT_TIMESTAMP
-      WHERE id = @id
+        revision = revision + 1, updated_at = CURRENT_TIMESTAMP
+      WHERE id = @id AND revision = @revision
     `).run({
-      id: receiptId,
+      id: receiptId, revision: receipt.revision,
       date,
       si_or_number: siOrNumber.trim(),
       particulars: particularsResult.particulars,
@@ -2426,53 +2199,37 @@ app.put("/api/receipts/:id", requireAuth, async (request, response) => {
       particulars_detail: particularsResult.detail,
       amount_cents: Math.round(amountNumber * 100),
       custom_values: JSON.stringify(customResult.values),
-      image_url: uploadedImage?.webUrl || null,
+      replace_image: uploadedImage ? 1 : 0,
       onedrive_file_id: uploadedImage?.fileId || null,
       onedrive_account_email: uploadedImage?.accountEmail || null,
       attachment_name: uploadedImage?.name || null,
       attachment_type: uploadedImage?.type || null
     });
-
-    let warning = null;
+    if (!result.changes) throw invalid("This receipt changed. Refresh before editing it again.", 409);
     if (uploadedImage && receipt.onedrive_file_id) {
-      try {
-        await deleteOneDriveReceiptFile(
-          receipt.onedrive_file_id,
-          receipt.onedrive_account_email,
-          Boolean(receipt.onedrive_account_email)
-        );
-      } catch (error) {
-        console.error("Could not remove replaced OneDrive receipt attachment:", error);
-        warning = "the previous OneDrive photo could not be deleted. Contact an administrator to remove the unused file.";
-      }
+      const email = receipt.onedrive_account_email || (yield tx.prepare("SELECT account_email FROM onedrive_auth WHERE id=1").get())?.account_email;
+      if (email) [pendingRemoval] = yield* queueRemovals(tx,[{file_id:receipt.onedrive_file_id,account_email:email}]);
     }
-    response.json({
-      updated: true,
-      attachmentUpdated: Boolean(uploadedImage),
-      imageUpdated: Boolean(uploadedImage),
-      warning
-    });
-  } catch (error) {
-    if (uploadedImage?.fileId) {
-      try {
-        await deleteOneDriveReceiptFile(uploadedImage.fileId, uploadedImage.accountEmail);
-      } catch (cleanupError) {
-        console.error("Could not clean up replacement OneDrive attachment after receipt update failure:", cleanupError);
-        return response.status(502).json({
-          error: "Could not update the receipt or remove its new OneDrive attachment. Contact an administrator."
-        });
-      }
+    return receiptId;
+  });
+  const changed = Boolean(request.body.imageUploadToken || request.body.imageData);
+  let warning = null;
+  if (!saved.replay && changed && receipt.onedrive_file_id) {
+    try {
+      if (!pendingRemoval) throw Error("Unassigned storage account.");
+      await processRemoval(pendingRemoval);
+    } catch {
+      warning = "the previous OneDrive photo could not be deleted. Contact an administrator to review it.";
     }
-    const statusCode = error?.statusCode === 400 || error?.statusCode === 503 ? error.statusCode : 502;
-    response.status(statusCode).json({ error: error instanceof Error ? error.message : "Could not update receipt attachment." });
   }
+  response.json({ updated:true, attachmentUpdated:changed, imageUpdated:changed, warning });
 });
 
 app.delete("/api/receipts/:id", requireAuth, async (request, response) => {
   const receiptId = Number(request.params.id);
   if (!Number.isSafeInteger(receiptId) || receiptId <= 0) return response.status(400).json({ error: "Select a valid receipt." });
   const receipt = await database.prepare(`
-    SELECT id, created_by, organization_unit_id, onedrive_file_id, onedrive_account_email
+    SELECT id, revision, created_by, organization_unit_id, onedrive_file_id, onedrive_account_email
     FROM receipts WHERE id = ?
   `).get(receiptId);
   if (!receipt) return response.status(404).json({ error: "Receipt not found." });
@@ -2482,17 +2239,25 @@ app.delete("/api/receipts/:id", requireAuth, async (request, response) => {
   if (!userCan("receipts:delete_own", receipt, request.user)) {
     return response.status(403).json({ error: "Your user group cannot delete this receipt." });
   }
-  if (receipt.onedrive_file_id) {
-    try {
-      await deleteOneDriveReceiptFile(
-        receipt.onedrive_file_id,
-        receipt.onedrive_account_email,
-        Boolean(receipt.onedrive_account_email)
-      );
-    } catch (error) { return response.status(502).json({error:error instanceof Error ? error.message : "Could not delete the OneDrive attachment."}); }
+  if (request.get("X-Receipt-Revision") !== undefined && Number(request.get("X-Receipt-Revision")) !== receipt.revision) {
+    throw invalid("The receipt has changed. Refresh before deleting.",409);
   }
-  await database.prepare("DELETE FROM receipts WHERE id = ?").run(receiptId);
-  response.json({ deleted: true });
+  const files = [];
+  if (receipt.onedrive_file_id) {
+    let email = receipt.onedrive_account_email;
+    if (!email) {
+      email = (await getOneDriveAuth())?.account_email;
+      const check = email && await graphRequest("/me/drive/items/" + encodeURIComponent(receipt.onedrive_file_id),{},email);
+      if (!check?.ok) throw invalid("File not found in the connected account. The receipt was kept.",502);
+    }
+    files.push({file_id:receipt.onedrive_file_id, account_email:email});
+  }
+  const pending = await database.atomic(function* (tx) {
+    const removed = yield tx.prepare("DELETE FROM receipts WHERE id=? AND revision=?").run(receiptId,receipt.revision);
+    if (!removed.changes) throw invalid("The receipt has changed. Refresh the register.",409);
+    return yield* queueRemovals(tx,files);
+  });
+  await finishRemoval(response,pending);
 });
 
 app.get("/api/admin/permissions", requirePermission("groups:manage"), (_request, response) => response.json({ permissions }));
@@ -2746,7 +2511,7 @@ app.post("/api/admin/users", requirePermission("users:manage"), async (request, 
   if (!Number.isSafeInteger(groupId) || !await database.prepare("SELECT id FROM groups WHERE id = ?").get(groupId)) {
     return response.status(400).json({ error: "Choose a valid user group." });
   }
-  const credentials = hashPassword(password);
+  const credentials = await hashPassword(password);
   try {
     const result = await database.prepare(`
       INSERT INTO users (username, display_name, password_salt, password_hash, group_id)
@@ -2878,7 +2643,7 @@ app.post(
       }
 
       if (!error) {
-        const credentials = hashPassword(temporaryPassword);
+        const credentials = await hashPassword(temporaryPassword);
         try {
           await database.prepare(`
             INSERT INTO users (
@@ -2937,7 +2702,7 @@ app.put("/api/admin/users/:id", requirePermission("users:manage"), async (reques
     return response.status(400).json({ error: "You cannot remove or disable the last active system administrator." });
   }
 
-  const credentials = password ? hashPassword(password) : null;
+  const credentials = password ? await hashPassword(password) : null;
   const accountStatusChanged = Boolean(current.active) !== active;
   try {
     await database.prepare(`
@@ -3147,11 +2912,15 @@ app.get("/api/receipts/export.xlsx", requirePermission("receipts:export"), async
   const filters = getFilters(request, await visibleFields(), response);
   if (!filters) return;
   try {
-    const receipts = await getReceiptRows(filters);
+    const origin = process.env.APP_URL || (isProduction ? null : request.protocol + "://" + request.get("host"));
+    if (!origin || (isProduction && new URL(origin).protocol !== "https:")) throw invalid("Configure the HTTPS APP_URL for Excel links.",503);
     const fields = await database.prepare(`
       SELECT id, label, active FROM receipt_fields ORDER BY sort_order, id
     `).all();
-    const workbook = new ExcelJS.Workbook();
+    const filename = `receipts-${new Date().toISOString().slice(0, 10)}.xlsx`;
+    response.setHeader("Content-Type", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet");
+    response.setHeader("Content-Disposition", `attachment; filename="${filename}"`);
+    const workbook = new ExcelJS.stream.xlsx.WorkbookWriter({stream:response,useStyles:true,useSharedStrings:false});
     workbook.creator = "Zurich Finance Corporation";
     workbook.created = new Date();
     const sheet = workbook.addWorksheet("Receipts", {
@@ -3175,49 +2944,64 @@ app.get("/api/receipts/export.xlsx", requirePermission("receipts:export"), async
       ...customColumns,
       { header: "Receipt Attachment", key: "imageLink", width: 24 }
     ];
-    sheet.autoFilter = `A1:${sheet.getColumn(sheet.columnCount).letter}${Math.max(1, receipts.length + 1)}`;
-    sheet.getRow(1).font = { bold: true, color: { argb: "FFFFFFFF" } };
-    sheet.getRow(1).fill = { type: "pattern", pattern: "solid", fgColor: { argb: "FF163B3A" } };
-    for (const receipt of receipts) {
-      const customValues = JSON.parse(receipt.custom_values);
-      const row = {
-        date: new Date(`${receipt.receipt_date}T00:00:00.000Z`),
-        siOrNumber: escapeExcelText(receipt.si_or_number),
-        particulars: escapeExcelText(receipt.particulars_category || receipt.particulars),
-        particularsDetail: escapeExcelText(receipt.particulars_detail || ""),
-        amount: receipt.amount_cents / 100,
-        enteredBy: escapeExcelText(receipt.creator_name || "Former user"),
-        imageLink: receipt.image_url
-          ? { text: "Open receipt attachment", hyperlink: receipt.image_url }
-          : ""
-      };
-      for (const field of fields) row[`custom_${field.id}`] = escapeExcelText(customValues[String(field.id)] || "");
-      sheet.addRow(row);
-    }
+    let count = 0;
     sheet.getColumn("date").numFmt = "yyyy-mm-dd";
     sheet.getColumn("amount").numFmt = '"₱"#,##0.00';
+    sheet.getRow(1).font = { bold: true, color: { argb: "FFFFFFFF" } };
+    sheet.getRow(1).fill = { type: "pattern", pattern: "solid", fgColor: { argb: "FF163B3A" } };
+    await database.snapshot(async db => {
+      let page = {limit:100};
+      for (;;) {
+        if (response.destroyed) throw Error("Export disconnected.");
+        const receipts = await getReceiptRows(db, filters, page);
+        const {hasMore,nextCursor} = finishPage(receipts,page,"receipt_date");
+        for (const receipt of receipts) {
+          const customValues = JSON.parse(receipt.custom_values);
+          const row = {
+            date: new Date(`${receipt.receipt_date}T00:00:00.000Z`),
+            siOrNumber: escapeExcelText(receipt.si_or_number),
+            particulars: escapeExcelText(receipt.particulars_category || receipt.particulars),
+            particularsDetail: escapeExcelText(receipt.particulars_detail || ""),
+            amount: receipt.amount_cents / 100,
+            enteredBy: escapeExcelText(receipt.creator_name || "Former user"),
+            imageLink: receipt.onedrive_file_id
+              ? { text: "Open receipt attachment", hyperlink: new URL("/index.html?receiptAttachment=" + receipt.id, origin).href }
+              : ""
+          };
+          for (const field of fields) row[`custom_${field.id}`] = escapeExcelText(customValues[String(field.id)] || "");
+          sheet.addRow(row).commit();
+          count++;
+        }
+        if (!hasMore) break;
+        page = pageOptions({cursor:nextCursor},100);
+        await new Promise(resolve => setImmediate(resolve));
+      }
+    });
+    sheet.autoFilter = `A1:${sheet.getColumn(sheet.columns.length).letter}${count + 1}`;
     sheet.addRow({});
     const totalRow = sheet.addRow({
       particulars: "TOTAL",
       amount: {
-        formula: `SUM(${sheet.getColumn("amount").letter}2:${sheet.getColumn("amount").letter}${Math.max(2, receipts.length + 1)})`
+        formula: `SUM(${sheet.getColumn("amount").letter}2:${sheet.getColumn("amount").letter}${Math.max(2, count + 1)})`
       }
     });
     totalRow.font = { bold: true };
     totalRow.getCell("amount").numFmt = '"₱"#,##0.00';
-    const filename = `receipts-${new Date().toISOString().slice(0, 10)}.xlsx`;
-    response.setHeader("Content-Type", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet");
-    response.setHeader("Content-Disposition", `attachment; filename="${filename}"`);
-    await workbook.xlsx.write(response);
-    response.end();
+    totalRow.commit();
+    sheet.commit();
+    await workbook.commit();
   } catch (error) {
     next(error);
   }
 });
 
 app.use((error, _request, response, _next) => {
-  console.error("Request failed:", error);
-  if (response.headersSent) return;
+  if (response.headersSent) return response.destroy();
+  if (error.code === "57014" || error.code === "53300") {
+    return response.set("Retry-After","2").status(503).json({error:"Database busy. Please retry."});
+  }
+  if (error.retryAfter) response.set("Retry-After",error.retryAfter);
+  if (error.publicMessage) return response.status(error.statusCode).json({ error: error.publicMessage });
   if (error.type === "entity.parse.failed") {
     return response.status(400).json({ error: "The request body must contain valid JSON." });
   }
@@ -3230,7 +3014,7 @@ app.use((error, _request, response, _next) => {
 let httpServer;
 if (require.main === module) {
   start().catch((error) => {
-    console.error("Receipt Recorder could not start:", error);
+    console.error("Receipt Recorder could not start.");
     process.exitCode = 1;
   });
 }
@@ -3238,6 +3022,8 @@ if (require.main === module) {
 async function start() {
   await ensureStorageInitialized();
   httpServer = app.listen(port, "0.0.0.0");
+  httpServer.headersTimeout = 15000;
+  httpServer.requestTimeout = 90000;
   await new Promise((resolve, reject) => {
     httpServer.once("listening", resolve);
     httpServer.once("error", reject);
@@ -3246,13 +3032,14 @@ async function start() {
   console.log(database.remote
     ? "Database: Supabase PostgreSQL"
     : `Local SQLite database: ${database.sqlitePath}`);
-  console.log(`Initial administrator: ${bootstrapUsername}`);
+
   return httpServer;
 }
 
 app.app = app;
 app.start = start;
 app.database = database;
+app.migrate = () => initializeStorage(true);
 Object.defineProperty(app, "httpServer", {
   enumerable: true,
   get() {

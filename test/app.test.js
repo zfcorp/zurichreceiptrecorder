@@ -12,6 +12,7 @@ process.env.SESSION_SECRET = "receipt-recorder-test-session-secret-32";
 process.env.NODE_ENV = "test";
 process.env.DATA_DIR = fs.mkdtempSync(path.join(os.tmpdir(), "receipt-recorder-test-"));
 process.env.PORT = "0";
+process.env.APP_URL = "";
 process.env.SUPABASE_DB_URL = "";
 process.env.DATABASE_URL = "";
 process.env.SUPABASE_URL = "https://receipt-recorder-test.supabase.co";
@@ -366,7 +367,7 @@ test("particulars categories support Others details, report filters, and admin v
   assert.equal(sheet.getRow(1).getCell(4).value, "Other Notes");
   assert.equal(sheet.getRow(2).getCell(2).value, "PARTICULARS-REPAIRS");
   assert.equal(sheet.getRow(2).getCell(3).value, "Repairs");
-  assert.equal(sheet.getRow(2).getCell(4).value, "");
+  assert.equal(sheet.getRow(2).getCell(4).text, "");
   assert.equal(sheet.getRow(3).getCell(2).value, null);
   assert.equal(sheet.getRow(4).getCell(3).value, "TOTAL");
 
@@ -440,7 +441,7 @@ test("OneDrive connection uses organizational accounts and legacy image uploads 
       throw new Error(`Unexpected request while switching OneDrive account: ${url}`);
     };
     const callback = await fetch(`${baseUrl}/api/onedrive/callback?code=replacement-code&state=${state}`, {
-      headers: { cookie: `onedrive_oauth_state=${state}` },
+      headers: { cookie: `${adminCookie}; onedrive_oauth_state=${state}` },
       redirect: "manual"
     });
     assert.equal(callback.status, 302);
@@ -489,20 +490,18 @@ test("OneDrive connection uses organizational accounts and legacy image uploads 
       if (String(url).endsWith("/legacy-unassigned-file-id")) {
         return new Response(JSON.stringify({ error: { code: "itemNotFound" } }), { status: 404 });
       }
-      if (String(url).endsWith("/previous-account-file-id/content")) {
-        return new Response(Buffer.from("old account attachment"), {
-          status: 200, headers: { "content-type": "application/pdf" }
-        });
+      if (String(url).includes("/previous-account-file-id?")) {
+        return Response.json({id:"previous-account-file-id", "@microsoft.graph.downloadUrl":"https://sample.sharepoint.com/old"});
       }
       assert.equal(String(url), "https://graph.microsoft.com/v1.0/me/drive/items/previous-account-file-id");
       return new Response(null, { status: 204 });
     };
     const attachment = await fetch(`${baseUrl}/api/receipts/${receipt.lastInsertRowid}/image`, {
-      headers: { cookie: adminCookie }
+      redirect:"manual", headers:{cookie: adminCookie}
     });
-    assert.equal(attachment.status, 200);
-    assert.equal(attachment.headers.get("content-type"), "application/pdf");
-    assert.equal(await attachment.text(), "old account attachment");
+    assert.equal(attachment.status,302);
+    assert.equal(attachment.headers.get("location"),"https://sample.sharepoint.com/old");
+    assert.equal(attachment.headers.get("cache-control"),"private, no-store");
     const deletedReceipt = await fetch(`${baseUrl}/api/receipts/${receipt.lastInsertRowid}`, {
       method: "DELETE",
       headers: { cookie: adminCookie }
@@ -769,7 +768,7 @@ test("custom field filters produce an Excel file with the matching records and c
   assert.equal(imageSheet.getRow(1).getCell(8).value, "Receipt Attachment");
   assert.deepEqual(imageSheet.getRow(2).getCell(8).value, {
     text: "Open receipt attachment",
-    hyperlink: "https://1drv.ms/i/s!public-receipt-link"
+    hyperlink: baseUrl + "/index.html?receiptAttachment=" + imageReceipt.lastInsertRowid
   });
 
   const receiptUpdate = {
@@ -806,6 +805,10 @@ test("custom field filters produce an Excel file with the matching records and c
   let completedFileSize = 0;
   global.fetch = async (input, options = {}) => {
     const url = String(input);
+    if (url.startsWith("https://sample.sharepoint.com/")) {
+      assert.equal(options.headers.Range,"bytes=0-511");
+      return new Response(url.endsWith("document-id") ? Buffer.from("%PDF-1.7") : Buffer.from([255,216,255]), {status:206});
+    }
     if (!url.startsWith("https://graph.microsoft.com/v1.0/")) {
       if (url.startsWith("https://contoso.up.1drv.com/")) {
         if (options.method === "DELETE") return new Response(null, { status: 204 });
@@ -850,6 +853,7 @@ test("custom field filters produce an Excel file with the matching records and c
     if (url.includes(`/drive/items/${activeFileId}?`)) {
       return new Response(JSON.stringify({
         id: activeFileId,
+        file: {}, "@microsoft.graph.downloadUrl": "https://sample.sharepoint.com/" + activeFileId,
         name: uploadSessions.get("https://contoso.up.1drv.com/session"),
         size: completedFileSize,
         parentReference: { id: "user-folder", path: "/drive/root:/Receipt Uploads/System Administrator" }
@@ -993,15 +997,16 @@ test("custom field filters produce an Excel file with the matching records and c
     assert.equal(receiptWithAttachment.receipts[0].attachmentName, "supporting-document.pdf");
     assert.equal(receiptWithAttachment.receipts[0].attachmentType, "application/pdf");
     const documentDownload = await fetch(`${baseUrl}/api/receipts/${imageReceipt.lastInsertRowid}/image`, {
-      headers: { cookie: adminCookie }
+      redirect:"manual", headers:{cookie: adminCookie}
     });
-    assert.equal(documentDownload.status, 200);
-    assert.equal(documentDownload.headers.get("content-type"), "application/pdf");
-    assert.match(documentDownload.headers.get("content-disposition"), /attachment; filename\*=UTF-8''supporting-document\.pdf/);
+    assert.equal(documentDownload.status,302);
+    assert.equal(documentDownload.headers.get("location"),"https://sample.sharepoint.com/replacement-document-id");
+    assert.equal(documentDownload.headers.get("cache-control"),"private, no-store");
     const savedReplacement = await server.database.prepare(
       "SELECT image_url, onedrive_file_id FROM receipts WHERE si_or_number = ?"
     ).get("IMAGE-001");
-    assert.equal(savedReplacement.image_url, "https://1drv.ms/i/s!replacement-link");
+    assert.equal(savedReplacement.image_url, null);
+    assert.ok(graphCalls.every(call => !call.url.endsWith("/createLink")));
     assert.equal(savedReplacement.onedrive_file_id, "replacement-document-id");
     const deletedReceipt = await fetch(`${baseUrl}/api/receipts/${imageReceipt.lastInsertRowid}`, {
       method: "DELETE",
@@ -1482,6 +1487,10 @@ test("organization assignments scope receipts and visitations and tag new receip
   const imageSize = 3;
   global.fetch = async (input, options = {}) => {
     const url = String(input);
+    if (url.startsWith("https://sample.sharepoint.com/")) {
+      assert.equal(options.headers.Range,"bytes=0-511");
+      return new Response(url.endsWith("document-id") ? Buffer.from("%PDF-1.7") : Buffer.from([255,216,255]), {status:206});
+    }
     if (url.startsWith(baseUrl)) return originalFetch(input, options);
     if (url.startsWith("https://graph.microsoft.com/v1.0/")) {
       if (url.endsWith("/Receipt%20Uploads?$select=id,name,folder")) {
@@ -1500,6 +1509,7 @@ test("organization assignments scope receipts and visitations and tag new receip
       if (url.includes(`/drive/items/${uploadFileId}?`)) {
         return new Response(JSON.stringify({
           id: uploadFileId,
+        file: {}, "@microsoft.graph.downloadUrl": "https://sample.sharepoint.com/" + uploadFileId,
           name: uploadedFileName,
           size: imageSize,
           parentReference: { id: "user-folder" }
@@ -1608,10 +1618,15 @@ test("organization assignments scope receipts and visitations and tag new receip
   const originalVisitationFetch = global.fetch;
   global.fetch = async (input, options = {}) => {
     const url = String(input);
+    if (url.startsWith("https://sample.sharepoint.com/")) {
+      assert.equal(options.headers.Range,"bytes=0-511");
+      return new Response(url.endsWith("document-id") ? Buffer.from("%PDF-1.7") : Buffer.from([255,216,255]), {status:206});
+    }
     if (url.startsWith(baseUrl)) return originalVisitationFetch(input, options);
     if (url.includes("/drives/org-visitation-drive/items/org-visitation-file?")) {
       return new Response(JSON.stringify({
         id: "org-visitation-file",
+        file: {}, "@microsoft.graph.downloadUrl": "https://sample.sharepoint.com/" + "org-visitation-file",
         name: visitationPayload.fileName,
         size: visitationPayload.size,
         parentReference: {
@@ -1667,6 +1682,10 @@ test("organization assignments scope receipts and visitations and tag new receip
   let denyStaffFolder = false;
   global.fetch = async (input, options = {}) => {
     const url = String(input);
+    if (url.startsWith("https://sample.sharepoint.com/")) {
+      assert.equal(options.headers.Range,"bytes=0-511");
+      return new Response(url.endsWith("document-id") ? Buffer.from("%PDF-1.7") : Buffer.from([255,216,255]), {status:206});
+    }
     if (url.startsWith(baseUrl)) return originalFolderFetch(input, options);
     if (url.startsWith("https://graph.microsoft.com/v1.0/")) {
       graphRequests.push(url);
@@ -1719,9 +1738,10 @@ test("organization assignments scope receipts and visitations and tag new receip
           headers: { "content-type": "image/jpeg" }
         });
       }
-      if (url.includes("/items/org-proof-uploaded-file?$select=id,name,size,parentReference")) {
+      if (url.includes("/items/org-proof-uploaded-file?")) {
         return new Response(JSON.stringify({
           id: "org-proof-uploaded-file",
+        file: {}, "@microsoft.graph.downloadUrl": "https://sample.sharepoint.com/" + "org-proof-uploaded-file",
           name: uploadedVisitationFileName,
           size: 3,
           parentReference: { driveId: "org-proof-drive", id: "org-proof-staff-folder" }
@@ -1787,11 +1807,11 @@ test("organization assignments scope receipts and visitations and tag new receip
       visitation.attachments.some((attachment) => attachment.name === "proof.jpg")
     );
     const visibleImage = await fetch(`${baseUrl}${savedProof.attachments[0].path}`, {
-      headers: { cookie: readerCookie }
+      redirect:"manual", headers:{cookie: readerCookie}
     });
-    assert.equal(visibleImage.status, 200);
-    assert.equal(visibleImage.headers.get("content-type"), "image/jpeg");
-    assert.deepEqual(Buffer.from(await visibleImage.arrayBuffer()), Buffer.from([0xff, 0xd8, 0xff]));
+    assert.equal(visibleImage.status,302);
+    assert.equal(visibleImage.headers.get("location"),"https://sample.sharepoint.com/org-proof-uploaded-file");
+    assert.equal(visibleImage.headers.get("cache-control"),"private, no-store");
     denyStaffFolder = true;
     const deniedUploadSession = await post("/api/visitations/image-upload-sessions", {
       name: "proof.jpg",
@@ -1827,4 +1847,130 @@ test("organization assignments scope receipts and visitations and tag new receip
   assert.ok(branchVisitationNames.includes("ORG-VISIT-NORTH-1"));
   assert.ok(!branchVisitationNames.includes("ORG-VISIT-NORTH-2"));
   assert.ok(!branchVisitationNames.includes("ORG-VISIT-SOUTH-1"));
+});
+
+test("pagination preserves full totals, tied dates, and multi-batch Excel", async () => {
+  const db = server.database;
+  const insert = db.prepare(`INSERT INTO receipts(receipt_date,si_or_number,particulars,amount_cents,organization_unit_id)
+    VALUES('2030-03-01',?,'Paging',123,?)`);
+  for (let i=0; i<107; i++) insert.run("PAGE-" + i, headOfficeId);
+  const get = path => fetch(baseUrl + "/api/receipts" + path,{headers:{cookie:adminCookie}});
+  const ids = new Set();
+  let cursor = "";
+  for (const count of [50,50,7]) {
+    const data = await json(await get("?siOrNumber=PAGE-" + cursor));
+    assert.equal(data.totalCount,107);
+    assert.equal(data.totalAmount,131.61);
+    assert.equal(data.receipts.length,count);
+    assert.equal(data.hasMore,count===50);
+    for (const row of data.receipts) ids.add(row.id);
+    cursor = "&cursor="+data.nextCursor;
+  }
+  assert.equal(ids.size,107);
+  assert.equal((await get("?limit=101")).status,400);
+  assert.equal((await get("?cursor=2030-02-31.5")).status,400);
+  const xlsx = await get("/export.xlsx?siOrNumber=PAGE-&limit=1&cursor=2030-03-01.2");
+  const workbook = new ExcelJS.Workbook();
+  await workbook.xlsx.load(Buffer.from(await xlsx.arrayBuffer()));
+  const sheet = workbook.worksheets[0];
+  assert.equal(sheet.rowCount,110);
+  assert.equal(sheet.getCell("E110").formula,"SUM(E2:E108)");
+  assert.equal(sheet.getCell("E108").value,1.23);
+  assert.match(sheet.getCell("E108").numFmt,/0\.00/);
+});
+
+test("visitation pages use batched attachments and whole-filter counts", async () => {
+  const db = server.database;
+  for (let i=0; i<30; i++) {
+    const visit = db.prepare("INSERT INTO client_visitations(visit_date,client_name,organization_unit_id) VALUES('2030-03-01','Paging',?)").run(headOfficeId);
+    for (let j=0; j<2; j++) db.prepare(`INSERT INTO client_visitation_attachments
+      (visitation_id,file_id,drive_id,name,mime_type,account_email) VALUES(?,?,'fake','test','image/jpeg','synthetic')`)
+      .run(visit.lastInsertRowid, "page-"+i+"-"+j);
+  }
+  const get = cursor => fetch(baseUrl + "/api/visitations?from=2030-03-01" + cursor,{headers:{cookie:adminCookie}}).then(json);
+  const first = await get("");
+  assert.equal(first.totalCount,30);
+  assert.equal(first.totalImages,60);
+  assert.equal(first.visitations.length,25);
+  const second = await get("&cursor=" + first.nextCursor);
+  assert.equal(second.visitations.length,5);
+  assert.equal(second.hasMore,false);
+  assert.equal(new Set([...first.visitations,...second.visitations].flatMap(v => v.attachments.map(a=>a.id))).size,60);
+});
+
+test("repeated submissions are atomic, reject different content and stale edits", async () => {
+  const data = {date:"2031-03-21",siOrNumber:"IDEMPOTENT",amount:2,particulars:"Test",customValues:{[customFieldId]:"Finance"}};
+  const save = (payload,method="POST",suffix="",key="unique-test-key") => fetch(baseUrl+"/api/receipts"+suffix,{
+    method, headers:{"content-type":"application/json",cookie:adminCookie,"idempotency-key":key},
+    body:JSON.stringify(payload)
+  });
+  const results = await Promise.all(Array.from({length:8},()=>save(data).then(json)));
+  assert.equal(new Set(results.map(r=>r.id)).size,1);
+  assert.equal((await save({...data,amount:3})).status,409);
+  assert.equal(server.database.prepare("SELECT COUNT(*) n FROM receipts WHERE si_or_number='IDEMPOTENT'").get().n,1);
+  const edit = {...data,revision:0,amount:4};
+  const suffix = "/" + results[0].id;
+  assert.equal((await save(edit,"PUT",suffix)).status,200);
+  assert.equal((await save(edit,"PUT",suffix)).status,200);
+  assert.equal((await save(edit,"PUT",suffix,"other-test-key")).status,409);
+  await assert.rejects(server.database.atomic(function* (tx) {
+    yield tx.prepare("UPDATE receipts SET amount_cents=2000 WHERE id=?").run(results[0].id);
+    throw Error("synthetic failure");
+  }));
+  assert.equal(server.database.prepare("SELECT amount_cents FROM receipts WHERE id=?").get(results[0].id).amount_cents,400);
+});
+
+test("private responses, CSRF, OAuth callback authorization and safe API logs", async () => {
+  const denied = await fetch(baseUrl+"/api/auth/logout",{method:"POST",headers:{cookie:adminCookie,origin:"https://other.invalid"}});
+  assert.equal(denied.status,403);
+  const callback = await fetch(baseUrl+"/api/onedrive/callback?state=test&code=synthetic",{headers:{cookie:"onedrive_oauth_state=test"}});
+  assert.equal(callback.status,401);
+  const logs = [];
+  const log = console.log;
+  try {
+    process.env.API_METRICS="1";
+    console.log = value => logs.push(value);
+    const resp = await fetch(baseUrl+"/api/receipts?siOrNumber=confidential",{headers:{cookie:adminCookie}});
+    assert.equal(resp.headers.get("cache-control"),"private, no-store");
+    const bytes = (await resp.arrayBuffer()).byteLength;
+    const event = JSON.parse(logs.at(-1));
+    assert.equal(event.path,"/api/receipts");
+    assert.equal(event.outgoingBytes,bytes);
+    assert.ok(event.queries>0 && event.databaseMs>=0);
+    assert.doesNotMatch(logs.join(""),/confidential|receipt_session|token|password/i);
+  } finally {
+    console.log = log;
+    delete process.env.API_METRICS;
+  }
+});
+
+test("aborted file cleanup cannot delete an attached file, and failed removals retry safely", async () => {
+  const db = server.database;
+  const insert = db.prepare(`INSERT INTO receipts(receipt_date,si_or_number,particulars,amount_cents,organization_unit_id,
+    onedrive_file_id,onedrive_account_email) VALUES('2030-03-01',?,'Cleanup',123,?,'same-file','clean@example.test')`);
+  const first = insert.run("cleanup-1",headOfficeId).lastInsertRowid;
+  const second = insert.run("cleanup-2",headOfficeId).lastInsertRowid;
+  db.prepare("INSERT INTO onedrive_accounts VALUES('clean@example.test','synthetic','synthetic',4102444800000,CURRENT_TIMESTAMP)").run();
+  const original = global.fetch;
+  let calls = 0;
+  let fail = true;
+  global.fetch = async (input,opts) => {
+    if (String(input).startsWith(baseUrl)) return original(input,opts);
+    assert.equal(String(input),"https://graph.microsoft.com/v1.0/me/drive/items/same-file");
+    assert.equal(opts.method,"DELETE");
+    calls++;
+    return new Response(null,{status:fail ? 503 : 204});
+  };
+  try {
+    const remove = id => fetch(baseUrl+"/api/receipts/"+id,{method:"DELETE",headers:{cookie:adminCookie}}).then(json);
+    assert.deepEqual(await remove(first),{deleted:true});
+    assert.equal(calls,0);
+    assert.ok((await remove(second)).warning);
+    assert.equal(calls,1);
+    assert.equal((await server.reviewRemovals(false)).reviewed,1);
+    assert.equal(calls,1);
+    fail = false;
+    assert.equal((await server.reviewRemovals(true)).completed,1);
+    assert.equal(calls,2);
+  } finally { global.fetch = original; }
 });
