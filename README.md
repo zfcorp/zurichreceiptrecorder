@@ -35,6 +35,8 @@ Add these environment variables in **Project Settings → Environment Variables*
 
 Set `APP_URL` to the exact HTTPS origin and configure `ONEDRIVE_UPLOAD_MODE` per environment. Apply the migration before serving traffic. For Preview deployments, use a separate Supabase project/database so preview testing cannot modify production receipts. Vercel provides HTTPS; the app automatically marks authentication cookies as secure and uses one database connection per function instance. SQLite is intentionally rejected on Vercel because its filesystem is not persistent. After deployment, check `/api/health`, sign in, and verify receipt entry and Excel export.
 
+If an upload reports “Cross-origin submission rejected,” open the site at the HTTPS address configured in `APP_URL` and sign in there. On a Vercel preview or alternate domain, the app accepts writes when the browser sends `Sec-Fetch-Site: same-origin` and the HTTPS origin matches the requested host and port. Keep `APP_URL` set to the canonical address for Microsoft sign-in, Excel links and browsers without this header.
+
 `ACCOUNTING_PASSWORD` is only used to create the initial administrator if that username is not already in the database. Changing the Vercel variable does not change an existing account's password; update it while signed in as an administrator.
 
 The manifest pins Vercel to Node.js 22 and explicitly approves the pinned `better-sqlite3` native install script required by the local SQLite backend.

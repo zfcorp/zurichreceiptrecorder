@@ -1222,15 +1222,36 @@ const serveStatic = express.static(path.join(__dirname, "public"), {
   }
 });
 app.use((req,res,next) => req.path.startsWith("/api/") ? next() : serveStatic(req,res,next));
+
+function isSameOriginSubmission(req) {
+  const site = req.get("sec-fetch-site");
+  if (site === "cross-site" || site === "same-site") return false;
+  const origin = req.get("origin");
+  if (origin === undefined) return true; // Non-browser clients can omit Origin.
+  if (!origin || origin === "null") return false;
+
+  // Vercel preserves the browser-facing Host on previews and custom domains.
+  // Never take a client-supplied X-Forwarded-Host as an additional trusted origin.
+  const host = req.get("host");
+  if (!host || /[\s,\\/@?#]/.test(host)) return false;
+  try {
+    const target = new URL(req.protocol + "://" + host);
+    if (!isProduction || !process.env.APP_URL) return origin === target.origin;
+    // The browser and the HTTPS request must agree, even on an alternate domain.
+    if (req.secure && site === "same-origin") return origin === target.origin;
+    // Older clients and TLS-terminating proxies fall back to the configured site.
+    const canonical = new URL(process.env.APP_URL);
+    return canonical.protocol === "https:" && canonical.host === target.host && origin === canonical.origin;
+  } catch {
+    return false;
+  }
+}
+
 app.use("/api", require("./monitor").monitor, (req, res, next) => {
   res.set("Cache-Control", "private, no-store");
   res.set("Referrer-Policy", "no-referrer");
-  if (!["GET","HEAD","OPTIONS"].includes(req.method)) {
-    const origin = req.get("origin");
-    const expected = ((isProduction && process.env.APP_URL) || req.protocol + "://" + req.get("host")).replace(/\/$/, "");
-    if (req.get("sec-fetch-site") === "cross-site" || (origin && origin !== expected)) {
-      return res.status(403).json({error:"Cross-origin submission rejected."});
-    }
+  if (!["GET","HEAD","OPTIONS"].includes(req.method) && !isSameOriginSubmission(req)) {
+    return res.status(403).json({error:"Cross-origin submission rejected."});
   }
   next();
 });
