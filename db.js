@@ -1,3 +1,4 @@
+const { measureQuery } = require("./monitor");
 const fs = require("node:fs");
 const path = require("node:path");
 const { Pool, types } = require("pg");
@@ -5,6 +6,27 @@ const { Pool, types } = require("pg");
 types.setTypeParser(20, (value) => Number(value));
 
 const sqliteSchema = `
+CREATE TABLE IF NOT EXISTS upload_sessions (
+  id TEXT PRIMARY KEY,
+  user_id BIGINT NOT NULL,
+  kind TEXT NOT NULL,
+  expires_at BIGINT NOT NULL,
+  details TEXT NOT NULL,
+  state TEXT NOT NULL DEFAULT 'pending'
+);
+CREATE TABLE IF NOT EXISTS file_removals (
+  id TEXT PRIMARY KEY,
+  file_id TEXT NOT NULL,
+  drive_id TEXT,
+  account_email TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS submissions (
+  request_key TEXT PRIMARY KEY,
+  fingerprint TEXT NOT NULL,
+  record_id BIGINT,
+  created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+
   CREATE TABLE IF NOT EXISTS groups (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     name TEXT NOT NULL UNIQUE COLLATE NOCASE,
@@ -206,24 +228,19 @@ class ReceiptDatabase {
       (supabaseUrlIsDatabaseUri ? configuredUrl : "");
     this.remote = Boolean(this.connectionString);
     if (this.remote) {
+      const uri = new URL(this.connectionString);
+      // pg's URI parser can otherwise replace the entire TLS configuration.
+      for (const key of ["ssl", "sslmode", "sslrootcert", "sslcert", "sslkey"]) uri.searchParams.delete(key);
+      const max = Number(process.env.DB_POOL_MAX || (process.env.VERCEL ? 1 : 4));
+      if (!Number.isInteger(max) || max < 1 || max > 50) throw Error("Invalid DB_POOL_MAX");
+      const ca = fs.readFileSync(process.env.DB_CA_FILE || path.join(__dirname, "certs", "supabase-root-ca-2021.crt"), "utf8");
       this.pool = new Pool({
-        connectionString: this.connectionString,
-        // Supavisor session-pooler connections are IPv4-compatible and
-        // use TLS. Let pg use the connection URL's SSL mode while keeping
-        // local development able to use the bundled Supabase CA when needed.
-        ssl: process.env.VERCEL
-          ? { rejectUnauthorized: false }
-          : {
-              ca: fs.readFileSync(path.join(__dirname, "certs", "supabase-root-ca-2021.crt"), "utf8"),
-              rejectUnauthorized: true
-            },
-        max: Number(process.env.DB_POOL_MAX || (process.env.VERCEL ? 1 : 10)),
-        connectionTimeoutMillis: 10000,
-        idleTimeoutMillis: 30000
+        connectionString: uri.href,
+        ssl: { ca: [...require("node:tls").rootCertificates, ca], rejectUnauthorized: true },
+        max, connectionTimeoutMillis: 5000, idleTimeoutMillis: 15000,
+        statement_timeout: 15000, query_timeout: 18000
       });
-      this.pool.on("error", (error) => {
-        console.error("Unexpected Supabase database connection error:", error);
-      });
+      this.pool.on("error", () => console.error("PostgreSQL pool connection lost."));
       this.database = this.pool;
     } else {
       // Never load the native SQLite driver inside a Vercel Function. If the
@@ -246,111 +263,7 @@ class ReceiptDatabase {
 
   async initialize() {
     if (this.remote) {
-      const schema = fs.readFileSync(path.join(__dirname, "supabase-schema.sql"), "utf8");
-      await this.pool.query(schema);
-      await this.pool.query(
-        "ALTER TABLE public.users ADD COLUMN IF NOT EXISTS must_change_password INTEGER NOT NULL DEFAULT 0"
-      );
-      await this.pool.query(
-        "ALTER TABLE public.users ADD COLUMN IF NOT EXISTS session_version INTEGER NOT NULL DEFAULT 0"
-      );
-      await this.pool.query("ALTER TABLE public.receipts ADD COLUMN IF NOT EXISTS image_url TEXT");
-      await this.pool.query("ALTER TABLE public.receipts ADD COLUMN IF NOT EXISTS onedrive_file_id TEXT");
-      await this.pool.query("ALTER TABLE public.receipts ADD COLUMN IF NOT EXISTS onedrive_account_email TEXT");
-      await this.pool.query("ALTER TABLE public.receipts ADD COLUMN IF NOT EXISTS attachment_name TEXT");
-      await this.pool.query("ALTER TABLE public.receipts ADD COLUMN IF NOT EXISTS attachment_type TEXT");
-      await this.pool.query("ALTER TABLE public.receipts ADD COLUMN IF NOT EXISTS particulars_category TEXT NOT NULL DEFAULT ''");
-      await this.pool.query("ALTER TABLE public.receipts ADD COLUMN IF NOT EXISTS particulars_detail TEXT NOT NULL DEFAULT ''");
-      await this.pool.query(`
-        CREATE TABLE IF NOT EXISTS public.client_visitation_settings (
-          id INTEGER PRIMARY KEY CHECK (id = 1),
-          share_url TEXT NOT NULL DEFAULT '',
-          drive_id TEXT NOT NULL DEFAULT '',
-          folder_id TEXT NOT NULL DEFAULT '',
-          folder_name TEXT NOT NULL DEFAULT '',
-          storage_account_email TEXT NOT NULL DEFAULT '',
-          updated_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP
-        )
-      `);
-      await this.pool.query(
-        "ALTER TABLE public.client_visitation_settings ADD COLUMN IF NOT EXISTS storage_account_email TEXT NOT NULL DEFAULT ''"
-      );
-      await this.pool.query(`
-        CREATE TABLE IF NOT EXISTS public.client_visitation_branches (
-          id BIGINT GENERATED BY DEFAULT AS IDENTITY PRIMARY KEY,
-          name TEXT NOT NULL,
-          active INTEGER NOT NULL DEFAULT 1,
-          sort_order INTEGER NOT NULL DEFAULT 0,
-          created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP
-        )
-      `);
-      await this.pool.query(`
-        CREATE UNIQUE INDEX IF NOT EXISTS client_visitation_branches_name_lower_unique_idx
-          ON public.client_visitation_branches (LOWER(name))
-      `);
-      await this.pool.query(`
-        CREATE TABLE IF NOT EXISTS public.client_visitation_microsoft_accounts (
-          account_email TEXT PRIMARY KEY,
-          access_token TEXT NOT NULL,
-          refresh_token TEXT NOT NULL,
-          expires_at BIGINT NOT NULL,
-          updated_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP
-        )
-      `);
-      await this.pool.query(`
-        CREATE TABLE IF NOT EXISTS public.client_visitation_user_connections (
-          user_id BIGINT PRIMARY KEY REFERENCES public.users(id) ON DELETE CASCADE,
-          account_email TEXT NOT NULL,
-          connected_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP
-        )
-      `);
-      await this.pool.query(`
-        CREATE TABLE IF NOT EXISTS public.client_visitations (
-          id BIGINT GENERATED BY DEFAULT AS IDENTITY PRIMARY KEY,
-          visit_date DATE NOT NULL,
-          client_name TEXT NOT NULL,
-          branch TEXT NOT NULL DEFAULT '',
-          contact_person TEXT NOT NULL DEFAULT '',
-          location TEXT NOT NULL DEFAULT '',
-          notes TEXT NOT NULL DEFAULT '',
-          created_by BIGINT REFERENCES public.users(id) ON DELETE SET NULL,
-          created_by_name TEXT,
-          created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
-          updated_at TIMESTAMPTZ
-        )
-      `);
-      await this.pool.query(`
-        CREATE TABLE IF NOT EXISTS public.client_visitation_attachments (
-          id BIGINT GENERATED BY DEFAULT AS IDENTITY PRIMARY KEY,
-          visitation_id BIGINT NOT NULL REFERENCES public.client_visitations(id) ON DELETE CASCADE,
-          file_id TEXT NOT NULL,
-          drive_id TEXT NOT NULL,
-          web_url TEXT,
-          name TEXT NOT NULL,
-          mime_type TEXT NOT NULL,
-          file_size BIGINT NOT NULL DEFAULT 0,
-          account_email TEXT NOT NULL,
-          created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP
-        )
-      `);
-      await this.pool.query(`
-        CREATE INDEX IF NOT EXISTS client_visitations_date_idx
-          ON public.client_visitations (visit_date DESC, id DESC)
-      `);
-      await this.pool.query(`
-        CREATE INDEX IF NOT EXISTS client_visitations_created_by_idx
-          ON public.client_visitations (created_by, visit_date DESC)
-      `);
-      await this.pool.query(`
-        CREATE INDEX IF NOT EXISTS client_visitation_attachments_visitation_idx
-          ON public.client_visitation_attachments (visitation_id, id)
-      `);
-      await this.pool.query(`
-        INSERT INTO public.onedrive_accounts (account_email, access_token, refresh_token, expires_at)
-        SELECT LOWER(account_email), access_token, refresh_token, expires_at
-        FROM public.onedrive_auth WHERE id = 1
-        ON CONFLICT (account_email) DO NOTHING
-      `);
+      await this.pool.query(fs.readFileSync(path.join(__dirname, "supabase-schema.sql"), "utf8"));
     } else {
       this.database.exec(sqliteSchema);
       const existingColumns = this.database.pragma("table_info(receipts)");
@@ -374,6 +287,7 @@ class ReceiptDatabase {
       ];
       for (const [name, declaration] of [
         ...migrations,
+        ["revision", "INTEGER NOT NULL DEFAULT 0"],
         ["image_url", "TEXT"],
         ["onedrive_file_id", "TEXT"],
         ["onedrive_account_email", "TEXT"],
@@ -395,6 +309,9 @@ class ReceiptDatabase {
         );
       }
       this.database.exec(`
+        CREATE INDEX IF NOT EXISTS receipts_file_lookup_idx ON receipts(onedrive_file_id)
+          WHERE onedrive_file_id IS NOT NULL;
+        CREATE INDEX IF NOT EXISTS visitation_file_lookup_idx ON client_visitation_attachments(file_id);
         CREATE INDEX IF NOT EXISTS receipts_organization_unit_idx
           ON receipts(organization_unit_id, receipt_date DESC, id DESC);
         CREATE INDEX IF NOT EXISTS client_visitations_organization_unit_idx
@@ -417,6 +334,13 @@ class ReceiptDatabase {
   }
 
   prepare(sql) {
+    const stmt = this.statement(sql);
+    return Object.fromEntries(["get", "all", "run"].map(method => [
+      method, (...args) => measureQuery(() => stmt[method](...args))
+    ]));
+  }
+
+  statement(sql) {
     if (!this.remote) return this.database.prepare(sql);
     const parametersForQuery = (parameters) => {
       if (parameters.length === 1 && Array.isArray(parameters[0])) return parameters[0];
@@ -453,19 +377,54 @@ class ReceiptDatabase {
     };
   }
 
-  async transaction(operation) {
+  // A generator keeps every SQLite step synchronous, while PostgreSQL awaits
+  // each step on the same checked-out connection. Never yield network calls.
+  async atomic(steps) {
+    if (!this.remote) {
+      return this.database.transaction(() => {
+        const iterator = steps(this);
+        let step = iterator.next();
+        while (!step.done) {
+          if (step.value?.then) throw Error("Async operation inside SQLite transaction");
+          step = iterator.next(step.value);
+        }
+        return step.value;
+      }).immediate();
+    }
+    return this.transaction(async tx => {
+      const iterator = steps(tx);
+      let step = iterator.next();
+      while (!step.done) step = iterator.next(await step.value);
+      return step.value;
+    });
+  }
+
+  async snapshot(operation) {
+    if (this.remote) return this.transaction(operation, "BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY");
+    const reader = Object.create(this);
+    reader.database = new (require("better-sqlite3"))(this.sqlitePath, { readonly: true });
+    try {
+      reader.database.exec("BEGIN");
+      return await operation(reader);
+    } finally {
+      reader.database.close();
+    }
+  }
+
+  async transaction(operation, begin = "BEGIN") {
     if (!this.remote) {
       return this.database.transaction(operation)();
     }
     const client = await this.pool.connect();
     try {
-      await client.query("BEGIN");
-      const result = await operation({
-        query: (sql, parameters = []) => {
-          const translated = translatePostgresQuery(sql, parameters);
-          return client.query(translated.query, translated.values);
-        }
-      });
+      await client.query(begin);
+      const tx = Object.create(this);
+      tx.pool = client;
+      tx.query = (sql, parameters = []) => {
+        const translated = translatePostgresQuery(sql, parameters);
+        return measureQuery(() => client.query(translated.query, translated.values));
+      };
+      const result = await operation(tx);
       await client.query("COMMIT");
       return result;
     } catch (error) {

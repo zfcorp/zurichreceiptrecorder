@@ -8,8 +8,9 @@
     <title>Zurich Finance Corporation</title>
     <link rel="manifest" href="/manifest.webmanifest">
     <link rel="icon" href="/icon.svg" type="image/svg+xml">
-    <link rel="stylesheet" href="/styles.css?v=organization-structure-12">
-    <script src="/app.js?v=organization-structure-12" defer></script>
+    <link rel="stylesheet" href="/styles.css?v=transfer-1">
+    <script src="/transfer.js?v=transfer-1" defer></script>
+    <script src="/app.js?v=transfer-1" defer></script>
   </head>
   <body>
     <main class="page-shell">
@@ -144,6 +145,7 @@
               <span class="export-access"><span class="status-dot"></span>Export access</span>
             </div>
             <form id="export-filter-form" class="filter-grid">
+              <div><label for="filter-number">SI/OR number</label><input id="filter-number" type="search" maxlength="80"></div>
               <div><label for="filter-from">Date from</label><input id="filter-from" type="date"></div>
               <div><label for="filter-to">Date to</label><input id="filter-to" type="date"></div>
               <div><label for="filter-amount-min">Minimum amount</label><input id="filter-amount-min" type="number" min="0" step="0.01" placeholder="No minimum"></div>
@@ -170,6 +172,7 @@
           <div class="receipt-list" id="receipt-list" aria-live="polite">
             <div class="loading-state">Loading your register…</div>
           </div>
+          <button class="secondary-button" id="receipts-more" type="button" hidden>Load more receipts</button>
           <p class="list-note">Showing receipts you have permission to view.</p>
         </section>
       </section>
@@ -243,6 +246,7 @@
           <div class="receipt-list visitation-list" id="visitation-list" aria-live="polite">
             <div class="loading-state">Loading visit proofs…</div>
           </div>
+          <button class="secondary-button" id="visitations-more" type="button" hidden>Load more proofs</button>
         </section>
       </section>
       <section class="card admin-panel" id="admin-panel" hidden>
@@ -323,7 +327,7 @@
             <div class="onedrive-connection-card">
               <p class="eyebrow">CONNECTION STATUS</p>
               <p id="onedrive-status" class="onedrive-status" role="status" aria-live="polite">Checking OneDrive connection…</p>
-              <p class="onedrive-help">Attachments are stored in OneDrive, while receipt details and the sharing link are stored in the app database. Switching accounts makes the selected account the active storage account; existing attachments remain in the previous account. Anonymous links can be opened by anyone who has the link and require approval under your Microsoft 365 policy.</p>
+              <p class="onedrive-help">Attachments are stored in OneDrive. The app checks your access each time you open an attachment or an Excel link. Switching accounts makes the selected account the active storage account; existing attachments remain in the previous account. Older anonymous links remain active until your Microsoft 365 administrator revokes them.</p>
               <button class="primary-button compact-button" id="onedrive-connect-button" type="button">Connect OneDrive</button>
             </div>
           </section>
