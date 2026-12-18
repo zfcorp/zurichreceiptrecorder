@@ -1,0 +1,223 @@
+2026-12-18 | Windows loopback | k6 2.4.0 | Node 22.24.0 | PostgreSQL 17.12 TLS | simulated Graph | max 4 pool connections
+
+One iteration per VU. Audit counters and process peaks are cumulative across runs. The 300 VU run had 28 refused login connections before retry. Diagnostics and local shell paths omitted.
+
+## 50 concurrent users
+
+{"files": 100, "linked": 50, "maxConnections": 4, "maxWaiting": 46, "peakMiB": 191, "proofs": 50, "receipts": 50, "rssMiB": 127, "unique_count": 50, "visits": 50}
+
+█ THRESHOLDS
+
+    attachment_mismatch
+    ✓ 'count==0' count=0
+
+    checks
+    ✓ 'rate==1' rate=100.00%
+
+    duplicate_receipts
+    ✓ 'count==0' count=0
+
+    http_req_failed
+    ✓ 'rate<0.01' rate=0.00%
+
+    ordinary_api
+    ✓ 'p(95)<1000' p(95)=281.68ms
+
+    unauthorized_success
+    ✓ 'count==0' count=0
+
+
+  █ TOTAL RESULTS
+
+    checks_total.......: 1161    368.316542/s
+    checks_succeeded...: 100.00% 1161 out of 1161
+    checks_failed......: 0.00%   0 out of 1161
+
+
+    CUSTOM
+    attachment_mismatch............: 0      0/s
+    duplicate_receipts.............: 0      0/s
+    login..........................: avg=360.29ms min=57.24ms  med=245.72ms max=927.93ms p(90)=760.99ms p(95)=824.61ms
+    ordinary_api...................: avg=135.58ms min=609.7µs  med=137.38ms max=345.29ms p(90)=249.2ms  p(95)=281.68ms
+    unauthorized_success...........: 0      0/s
+
+    HTTP
+    http_req_duration..............: avg=121.1ms  min=505.29µs med=97.56ms  max=927.93ms p(90)=259.06ms p(95)=311.47ms
+      { expected_response:true }...: avg=121.1ms  min=505.29µs med=97.56ms  max=927.93ms p(90)=259.06ms p(95)=311.47ms
+    http_req_failed................: 0.00%  0 out of 1157
+    http_reqs......................: 1157   367.047579/s
+
+    EXECUTION
+    iteration_duration.............: avg=2.8s     min=2.37s    med=2.82s    max=3.1s     p(90)=3.04s    p(95)=3.09s
+    iterations.....................: 50     15.862039/s
+    vus............................: 8      min=8         max=50
+    vus_max........................: 50     min=50        max=50
+
+    NETWORK
+    data_received..................: 1.3 MB 423 kB/s
+    data_sent......................: 317 kB 101 kB/s
+
+## 100 concurrent users
+
+{"files": 300, "linked": 150, "maxConnections": 4, "maxWaiting": 95, "peakMiB": 217, "proofs": 150, "receipts": 150, "rssMiB": 153, "unique_count": 150, "visits": 150}
+
+█ THRESHOLDS
+
+    attachment_mismatch
+    ✓ 'count==0' count=0
+
+    checks
+    ✓ 'rate==1' rate=100.00%
+
+    duplicate_receipts
+    ✓ 'count==0' count=0
+
+    http_req_failed
+    ✓ 'rate<0.01' rate=0.00%
+
+    ordinary_api
+    ✓ 'p(95)<1000' p(95)=315.13ms
+
+    unauthorized_success
+    ✓ 'count==0' count=0
+
+
+  █ TOTAL RESULTS
+
+    checks_total.......: 2321    551.351058/s
+    checks_succeeded...: 100.00% 2321 out of 2321
+    checks_failed......: 0.00%   0 out of 2321
+
+
+    CUSTOM
+    attachment_mismatch............: 0      0/s
+    duplicate_receipts.............: 0      0/s
+    login..........................: avg=509.9ms  min=63.43ms  med=272.82ms max=1.54s   p(90)=1.25s    p(95)=1.4s
+    ordinary_api...................: avg=153ms    min=526.29µs med=144.5ms  max=520.4ms p(90)=285.41ms p(95)=315.13ms
+    unauthorized_success...........: 0      0/s
+
+    HTTP
+    http_req_duration..............: avg=145.67ms min=0s       med=116ms    max=1.54s   p(90)=292.4ms  p(95)=407.87ms
+      { expected_response:true }...: avg=145.67ms min=0s       med=116ms    max=1.54s   p(90)=292.4ms  p(95)=407.87ms
+    http_req_failed................: 0.00%  0 out of 2312
+    http_reqs......................: 2312   549.213118/s
+
+    EXECUTION
+    iteration_duration.............: avg=3.37s    min=1.9s     med=3.66s    max=4.15s   p(90)=4.01s    p(95)=4.08s
+    iterations.....................: 100    23.754893/s
+    vus............................: 14     min=14        max=100
+    vus_max........................: 100    min=100       max=100
+
+    NETWORK
+    data_received..................: 4.3 MB 1.0 MB/s
+    data_sent......................: 635 kB 151 kB/s
+
+## 200 concurrent users
+
+{"files": 700, "linked": 350, "maxConnections": 4, "maxWaiting": 194, "peakMiB": 246, "proofs": 350, "receipts": 350, "rssMiB": 193, "unique_count": 350, "visits": 350}
+
+█ THRESHOLDS
+
+    attachment_mismatch
+    ✓ 'count==0' count=0
+
+    checks
+    ✓ 'rate==1' rate=100.00%
+
+    duplicate_receipts
+    ✓ 'count==0' count=0
+
+    http_req_failed
+    ✓ 'rate<0.01' rate=0.00%
+
+    ordinary_api
+    ✓ 'p(95)<1000' p(95)=601.56ms
+
+    unauthorized_success
+    ✓ 'count==0' count=0
+
+
+  █ TOTAL RESULTS
+
+    checks_total.......: 4641    616.056789/s
+    checks_succeeded...: 100.00% 4641 out of 4641
+    checks_failed......: 0.00%   0 out of 4641
+
+
+    CUSTOM
+    attachment_mismatch............: 0      0/s
+    duplicate_receipts.............: 0      0/s
+    login..........................: avg=979.22ms min=59.85ms med=551.6ms  max=3.09s    p(90)=2.51s    p(95)=2.8s
+    ordinary_api...................: avg=264.88ms min=503.4µs med=247.01ms max=906.65ms p(90)=492.89ms p(95)=601.56ms
+    unauthorized_success...........: 0      0/s
+
+    HTTP
+    http_req_duration..............: avg=260.78ms min=0s      med=186.7ms  max=3.09s    p(90)=512.29ms p(95)=741.86ms
+      { expected_response:true }...: avg=260.78ms min=0s      med=186.7ms  max=3.09s    p(90)=512.29ms p(95)=741.86ms
+    http_req_failed................: 0.00%  0 out of 4622
+    http_reqs......................: 4622   613.534687/s
+
+    EXECUTION
+    iteration_duration.............: avg=6.03s    min=3.68s   med=6.4s     max=7.46s    p(90)=7.18s    p(95)=7.34s
+    iterations.....................: 200    26.54845/s
+    vus............................: 37     min=37        max=200
+    vus_max........................: 200    min=200       max=200
+
+    NETWORK
+    data_received..................: 9.7 MB 1.3 MB/s
+    data_sent......................: 1.3 MB 169 kB/s
+
+## 300 concurrent users
+
+{"files": 1300, "linked": 650, "maxConnections": 4, "maxWaiting": 295, "peakMiB": 262, "proofs": 650, "receipts": 650, "rssMiB": 202, "unique_count": 650, "visits": 650}
+
+█ THRESHOLDS
+
+    attachment_mismatch
+    ✓ 'count==0' count=0
+
+    checks
+    ✓ 'rate==1' rate=100.00%
+
+    duplicate_receipts
+    ✓ 'count==0' count=0
+
+    http_req_failed
+    ✓ 'rate<0.01' rate=0.40%
+
+    ordinary_api
+    ✓ 'p(95)<1000' p(95)=989.38ms
+
+    unauthorized_success
+    ✓ 'count==0' count=0
+
+
+  █ TOTAL RESULTS
+
+    checks_total.......: 6961    609.162966/s
+    checks_succeeded...: 100.00% 6961 out of 6961
+    checks_failed......: 0.00%   0 out of 6961
+
+
+    CUSTOM
+    attachment_mismatch............: 0      0/s
+    duplicate_receipts.............: 0      0/s
+    login..........................: avg=1.39s    min=58.89ms med=782.05ms max=4.15s  p(90)=3.62s    p(95)=3.91s
+    ordinary_api...................: avg=416.49ms min=631.1µs med=376.88ms max=1.53s  p(90)=813.59ms p(95)=989.38ms
+    unauthorized_success...........: 0      0/s
+
+    HTTP
+    http_req_duration..............: avg=394.41ms min=0s      med=274.99ms max=4.15s  p(90)=847.53ms p(95)=1.25s
+      { expected_response:true }...: avg=396ms    min=0s      med=276.91ms max=4.15s  p(90)=848.82ms p(95)=1.25s
+    http_req_failed................: 0.40%  28 out of 6960
+    http_reqs......................: 6960   609.075455/s
+
+    EXECUTION
+    iteration_duration.............: avg=9.2s     min=5.79s   med=9.85s    max=11.39s p(90)=10.97s   p(95)=11.2s
+    iterations.....................: 300    26.253252/s
+    vus............................: 32     min=32         max=300
+    vus_max........................: 300    min=300        max=300
+
+    NETWORK
+    data_received..................: 15 MB  1.3 MB/s
+    data_sent......................: 1.9 MB 167 kB/s

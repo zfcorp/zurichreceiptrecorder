@@ -1,30 +1,26 @@
-const CACHE_NAME = "receipt-recorder-shell-v13";
-const APP_SHELL = ["/", "/styles.css?v=organization-structure-12", "/app.js?v=organization-structure-12", "/manifest.webmanifest", "/icon.svg"];
+const CACHE_NAME = "receipt-recorder-shell-v14";
+const APP_SHELL = ["/index.html", "/styles.css?v=transfer-1", "/transfer.js?v=transfer-1",
+  "/app.js?v=transfer-1", "/manifest.webmanifest", "/icon.svg"];
 
-self.addEventListener("install", (event) => {
-  event.waitUntil(caches.open(CACHE_NAME).then((cache) => cache.addAll(APP_SHELL)));
-  self.skipWaiting();
+self.addEventListener("install", event => {
+  event.waitUntil(caches.open(CACHE_NAME).then(cache =>
+    cache.addAll(APP_SHELL.map(url => new Request(url, { cache:"reload", credentials:"omit" })))));
+  // Wait for existing tabs (including in-progress uploads) to close before activating.
 });
 
-self.addEventListener("activate", (event) => {
-  event.waitUntil(
-    caches.keys().then((names) => Promise.all(
-      names.filter((name) => name !== CACHE_NAME).map((name) => caches.delete(name))
-    ))
-  );
-  self.clients.claim();
+self.addEventListener("activate", event => {
+  event.waitUntil((async () => {
+    for (const name of await caches.keys()) {
+      if (name.startsWith("receipt-recorder-shell-") && name !== CACHE_NAME) await caches.delete(name);
+    }
+    await self.clients.claim();
+  })());
 });
 
-self.addEventListener("fetch", (event) => {
-  const requestUrl = new URL(event.request.url);
-  if (event.request.method !== "GET" || requestUrl.origin !== self.location.origin || requestUrl.pathname.startsWith("/api/")) return;
-  event.respondWith(
-    fetch(event.request).then((response) => {
-      if (response.ok) {
-        const copy = response.clone();
-        caches.open(CACHE_NAME).then((cache) => cache.put(event.request, copy));
-      }
-      return response;
-    }).catch(() => caches.match(event.request).then((cached) => cached || Response.error()))
-  );
+self.addEventListener("fetch", event => {
+  const url = new URL(event.request.url);
+  if (event.request.method !== "GET" || url.origin !== self.location.origin) return;
+  const asset = url.pathname === "/" || url.pathname === "/index.html" ? "/index.html" : url.pathname + url.search;
+  if (!APP_SHELL.includes(asset)) return;
+  event.respondWith(caches.open(CACHE_NAME).then(async cache => (await cache.match(asset)) || fetch(event.request)));
 });

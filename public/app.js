@@ -101,20 +101,66 @@ function showMessage(element, text, isError = false) {
   element.classList.toggle("error", isError);
 }
 
+let lifetime = new AbortController();
+let transfers = createTransfers(api, lifetime.signal);
+const attempts = new Map();
+const requests = new Map();
+
+function submission(path, method, data) {
+  const body = JSON.stringify(data);
+  let attempt = attempts.get(path);
+  if (attempt?.body !== body) {
+    const key = Array.from(crypto.getRandomValues(new Uint8Array(16)), b => b.toString(16).padStart(2,"0")).join("");
+    attempt = {body, key};
+    attempts.set(path, attempt);
+  }
+  return api(path, {method, body, headers:{"Content-Type":"application/json","Idempotency-Key":attempt.key}})
+    .then(result => { attempts.delete(path); return result; });
+}
+
 async function readJson(response) {
-  const body = await response.json().catch(() => ({}));
-  if (!response.ok) throw new Error(body.error || "Something went wrong. Please try again.");
+  if (response.status === 204) return {};
+  const body = await response.json().catch(() => {
+    if (response.ok) throw new TypeError("The response was interrupted. Please retry.");
+    return {};
+  });
+  if (!response.ok) throw Object.assign(new Error(body.error || "Something went wrong. Please try again."), {
+    status:response.status, retryAfter:response.headers.get("Retry-After")
+  });
   return body;
 }
 
 async function api(path, options = {}) {
-  const response = await fetch(path, options);
-  if (response.status === 401 && appState.user) {
-    setAuthenticated(null);
-    showMessage(loginMessage, "Your session has ended. Sign in again.");
-    loginForm.elements.username.focus();
-  }
-  return readJson(response);
+  const dedupe = !options.method && !options.signal;
+  if (dedupe && requests.has(path)) return requests.get(path);
+  const owner = lifetime.signal;
+  const operation = (async () => {
+    const retryable = !options.method || !!options.headers?.["Idempotency-Key"] || path.endsWith("/image-upload-status");
+    for (let attempt = 0; ; attempt++) {
+      const signal = timedSignal(options.signal ? [owner,options.signal] : [owner],options.method ? 90000 : 25000);
+      try {
+        const response = await fetch(path, {...options, cache:"no-store", signal});
+        if (response.status === 401 && appState.user) {
+          setAuthenticated(null);
+          showMessage(loginMessage, "Your session has ended. Sign in again.");
+        }
+        const result = await readJson(response);
+        requireActive(owner);
+        return result;
+      } catch (error) {
+        const loginNetworkError = path === "/api/auth/login" && error instanceof TypeError;
+        if ((!retryable && !loginNetworkError) || attempt >= 2 || owner.aborted || options.signal?.aborted ||
+            !(error instanceof TypeError || error.name === "TimeoutError" || [429,502,503,504].includes(error.status))) throw error;
+        const header = error.retryAfter;
+        const delay = header && (/^\d+$/.test(header) ? Number(header)*1000 : Date.parse(header)-Date.now());
+        if (delay > 30000) throw error;
+        await new Promise(resolve => setTimeout(resolve, Math.max(delay || 0, (250+Math.random()*250)*2**attempt)));
+      }
+    }
+  })();
+  if (dedupe) requests.set(path,operation);
+  try { return await operation; }
+  finally { if (requests.get(path) === operation) requests.delete(path); }
 }
 
 function userHas(permission) {
@@ -122,10 +168,33 @@ function userHas(permission) {
 }
 
 function setAuthenticated(user) {
+  const signedOut = appState.user && !user;
   appState.user = user;
   if (!user) {
+    lifetime.abort();
+    lifetime = new AbortController();
+    transfers = createTransfers(api, lifetime.signal);
+    requests.clear();
+    attempts.clear();
+    clearTimeout(searchTimer);
+    for (const kind of Object.keys(pages)) {
+      pages[kind].controller?.abort();
+      pages[kind] = {};
+      document.querySelector("#"+kind+"-more").hidden = true;
+    }
+    for (const form of document.forms) form.reset();
+    for (const key of Object.keys(appState)) {
+      if (Array.isArray(appState[key])) appState[key] = [];
+      if (key.startsWith("editing")) appState[key] = null;
+    }
+    appState.organization = {units:[],users:[]};
+    appState.visitationFilters = {areas:[],branches:[]};
+    visitationList.replaceChildren();
+    visitationCountOutput.textContent = visitationImageCountOutput.textContent = "—";
+    for (const el of document.querySelectorAll("tbody, .form-message, #sidebar-profile-name, #sidebar-profile-group, #sidebar-profile-avatar, #onedrive-status")) el.replaceChildren();
     appState.adminModule = null;
     appState.workspaceView = "module";
+    if (signedOut) window.location.replace("/index.html");
   }
   body.classList.toggle("authenticated", Boolean(user));
   sidebarProfile.hidden = !user;
@@ -156,7 +225,7 @@ function setAuthenticated(user) {
   visitationFilterForm.hidden = !userHas("visitations:filter");
   if (!hasVisitationAccess && appState.module === "visitation") appState.module = "receipts";
   showWorkspaceView();
-  if (userHas("users:manage")) loadOneDriveStatus();
+
   if (!user) {
     receiptList.replaceChildren();
     countOutput.textContent = "—";
@@ -305,8 +374,8 @@ function collectReceiptPayload() {
 
 function renderReceipts(receipts) {
   appState.receipts = receipts;
-  countOutput.textContent = receipts.length.toLocaleString("en-PH");
-  totalOutput.textContent = pesoFormatter.format(receipts.reduce((sum, receipt) => sum + receipt.amount, 0));
+  countOutput.textContent = pages.receipts.totalCount.toLocaleString("en-PH");
+  totalOutput.textContent = pesoFormatter.format(pages.receipts.totalAmount);
   if (!receipts.length) {
     const empty = makeElement("div", "empty-state");
     empty.append(
@@ -317,8 +386,11 @@ function renderReceipts(receipts) {
     return;
   }
 
-  const fragment = document.createDocumentFragment();
+  const nodes = [];
+  const existing = new Map([...receiptList.children].map(node => [node.record?.id,node]));
   for (const receipt of receipts) {
+    const old = existing.get(receipt.id);
+    if (old?.record && JSON.stringify(old.record) === JSON.stringify(receipt)) { nodes.push(old); continue; }
     const item = makeElement("article", "receipt-item");
     const main = makeElement("div", "receipt-main");
     const number = makeElement("div", "receipt-number");
@@ -354,11 +426,7 @@ function renderReceipts(receipts) {
       if (attachmentType.startsWith("image/")) {
         const imageLink = makeElement("a", "receipt-image-link");
         imageLink.href = attachmentPath;
-        const image = makeElement("img", "receipt-image-thumbnail");
-        image.src = attachmentPath;
-        image.alt = `Receipt attachment ${attachmentName}`;
-        image.loading = "lazy";
-        imageLink.append(image);
+        thumbnail(imageLink,attachmentPath,"Receipt attachment " + attachmentName);
         item.append(imageLink);
       } else {
         const attachmentLink = makeElement("a", "receipt-file-link", `Open attachment: ${attachmentName}`);
@@ -374,15 +442,16 @@ function renderReceipts(receipts) {
       }
       if (custom.childElementCount) item.append(custom);
     }
-    fragment.append(item);
+    item.record = receipt;
+    nodes.push(item);
   }
-  receiptList.replaceChildren(fragment);
+  reconcile(receiptList,nodes);
 }
 
 function buildFilterQuery() {
   const params = new URLSearchParams();
   const values = [
-    ["from", "#filter-from"], ["to", "#filter-to"],
+    ["siOrNumber", "#filter-number"], ["from", "#filter-from"], ["to", "#filter-to"],
     ["amountMin", "#filter-amount-min"], ["amountMax", "#filter-amount-max"],
     ["groupId", "#filter-group"], ["userId", "#filter-user"],
     ["particularCategory", "#filter-particular-category"]
@@ -422,21 +491,122 @@ function updateParticularsDetailVisibility() {
 
 document.querySelector("#particulars").addEventListener("change", updateParticularsDetailVisibility);
 
-async function loadReceipts(useExportFilters = false) {
-  if (!appState.user) return;
-  receiptList.replaceChildren(makeElement("div", "loading-state", "Loading your register…"));
-  try {
-    const params = useExportFilters && userHas("receipts:export") ? buildFilterQuery() : new URLSearchParams();
-    const query = params.size ? `?${params}` : "";
-    const { receipts } = await api(`/api/receipts${query}`);
-    renderReceipts(receipts);
-  } catch (error) {
-    receiptList.replaceChildren(makeElement("div", "empty-state", error.message));
+const pages = {receipts:{}, visitations:{}};
+
+function reconcile(container, nodes) {
+  const keep = new Set(nodes);
+  for (const node of Array.from(container.children)) if (!keep.has(node)) node.remove();
+  nodes.forEach((node,index) => {
+    if (container.children[index] !== node) container.insertBefore(node,container.children[index] || null);
+  });
+}
+
+function thumbnail(link, path, label) {
+  const image = makeElement("img","receipt-image-thumbnail");
+  image.loading = "lazy";
+  image.decoding = "async";
+  image.referrerPolicy = "no-referrer";
+  image.alt = label;
+  let retry = false;
+  image.addEventListener("error", () => {
+    if (!image.isConnected) return;
+    if (!retry) {
+      retry = true;
+      image.src = path + "?thumbnail=1&retry=1";
+    } else link.replaceChildren(makeElement("span","visitation-image-fallback","Preview unavailable. Open original"));
+  });
+  image.src = path + "?thumbnail=1";
+  link.append(image);
+}
+
+async function loadPage(kind, params, {more=false, recordId} = {}) {
+  if (!appState.user) return false;
+  if (!(userHas(kind+":read_all") || userHas(kind+":read_own"))) {
+    const list = kind === "receipts" ? receiptList : visitationList;
+    list.replaceChildren(makeElement("div","empty-state","Your group cannot view this list."));
+    return false;
   }
+  const page = pages[kind];
+  const receipts = kind === "receipts";
+  const message = receipts ? formMessage : visitationFilterMessage;
+  const button = document.querySelector("#" + kind + "-more");
+  if (more && !page.nextCursor) return false;
+  const query = params?.toString() ?? page.query ?? "";
+  const url = new URLSearchParams(query);
+  if (more) url.set("cursor",page.nextCursor);
+  if (recordId) url.set("recordId",recordId);
+  const path = "/api/" + kind + (url.size ? "?" + url : "");
+  if (page.path === path) return page.pending;
+  page.controller?.abort();
+  const controller = new AbortController();
+  Object.assign(page, {controller, path});
+  button.disabled = true;
+  page.pending = (async () => {
+    try {
+      const data = await api(path,{signal:controller.signal});
+      if (controller.signal.aborted || !appState.user) return false;
+      const rows = new Map((more || recordId ? appState[kind] : []).map(row=>[row.id,row]));
+      if (recordId) rows.delete(recordId);
+      for (const row of data[kind]) rows.set(row.id,row);
+      if (!recordId) page.nextCursor = data.nextCursor;
+      Object.assign(page,{query,totalCount:data.totalCount,totalAmount:data.totalAmount,totalImages:data.totalImages});
+      button.hidden = !page.nextCursor;
+      const ordered = [...rows.values()].sort((a,b) => b.date.localeCompare(a.date) || b.id-a.id);
+      if (receipts) renderReceipts(ordered);
+      else {
+        if (!recordId && !more) renderVisitationFilterOptions(data.filters);
+        renderVisitations(ordered);
+      }
+      return true;
+    } catch (error) {
+      if (controller.signal.aborted) return false;
+      if ([401,403].includes(error.status)) {
+        appState[kind] = [];
+        (receipts ? receiptList : visitationList).replaceChildren();
+        button.hidden = true;
+      }
+      showMessage(message, recordId ? "Saved. Refresh to synchronize this list." : error.message,true);
+      return false;
+    } finally {
+      if (page.controller === controller) {
+        page.path = null;
+        page.pending = null;
+        button.disabled = false;
+      }
+    }
+  })();
+  return page.pending;
+}
+
+function loadReceipts(useExportFilters = false) {
+  return loadPage("receipts", useExportFilters && userHas("receipts:export") ? buildFilterQuery() : new URLSearchParams());
+}
+
+for (const kind of Object.keys(pages)) {
+  document.querySelector("#" + kind + "-more").addEventListener("click",()=>loadPage(kind,null,{more:true}));
+}
+
+let searchTimer;
+document.querySelector("#filter-number").addEventListener("input", () => {
+  clearTimeout(searchTimer);
+  searchTimer = setTimeout(() => loadReceipts(true),350);
+});
+
+function synchronize(kind, recordId) {
+  const page = pages[kind];
+  // Serialize concurrent row changes without cancelling an active filter or cursor request.
+  const previous = page.sync;
+  page.sync = (async () => {
+    await previous;
+    if (page.pending) await page.pending;
+    if (pages[kind] === page) await loadPage(kind,null,{recordId});
+  })();
+  return page.sync;
 }
 
 function setReceiptEditing(receipt = null) {
   appState.editingReceiptId = receipt?.id ?? null;
+  appState.editingRevision = receipt?.revision;
   appState.editingReceiptHasImage = Boolean(receipt?.hasAttachment ?? receipt?.hasImage);
   const hasAttachment = Boolean(receipt?.hasAttachment ?? receipt?.hasImage);
   document.querySelector("#save-button").innerHTML = receipt
@@ -476,8 +646,9 @@ function editReceipt(receipt) {
 async function deleteReceipt(receipt) {
   if (!window.confirm(`Delete receipt ${receipt.siOrNumber}? Its OneDrive attachment will also be moved to the OneDrive recycle bin. This cannot be undone here.`)) return;
   try {
-    await api(`/api/receipts/${receipt.id}`, { method: "DELETE" });
-    await loadReceipts(userHas("receipts:export"));
+    const result = await api(`/api/receipts/${receipt.id}`, { method:"DELETE", headers:{"X-Receipt-Revision":String(receipt.revision)} });
+    if (result.warning) window.alert(result.warning);
+    await synchronize("receipts",receipt.id);
   } catch (error) {
     window.alert(error.message);
   }
@@ -491,59 +662,17 @@ async function uploadReceiptImageFile(file, receiptId, onProgress) {
   if (!supportedExtensions.includes(extension)) {
     throw new Error("Choose an image, PDF, Word, Excel, PowerPoint, TXT, or CSV file.");
   }
-  const session = await api("/api/receipts/image-upload-sessions", {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({
-      name: file.name,
-      type: file.type,
-      size: file.size,
-      receiptId
-    })
-  });
-  let fileId = null;
-  try {
-    for (let start = 0; start < file.size; start += session.chunkSize) {
-      const end = Math.min(start + session.chunkSize, file.size);
-      const result = await api("/api/receipts/image-upload-chunks", {
-        method: "PUT",
-        headers: {
-          "Content-Type": "application/octet-stream",
-          "X-Receipt-Upload-Token": session.uploadToken,
-          "Content-Range": `bytes ${start}-${end - 1}/${file.size}`
-        },
-        body: file.slice(start, end)
-      });
-      const isLastChunk = end === file.size;
-      if (isLastChunk && (!result.complete || !result.fileId)) {
-        throw new Error("OneDrive did not finish saving the attachment. Please try again.");
-      }
-      if (!isLastChunk && result.complete) {
-        throw new Error("OneDrive finished the attachment upload unexpectedly. Please try again.");
-      }
-      if (isLastChunk) fileId = result.fileId;
-      onProgress(Math.round(end / file.size * 100));
-    }
-    return { imageUploadToken: session.uploadToken, imageFileId: fileId };
-  } catch (error) {
-    try {
-      await api("/api/receipts/image-upload-sessions", {
-        method: "DELETE",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ uploadToken: session.uploadToken, fileId })
-      });
-    } catch (cleanupError) {
-      throw new Error(`${error.message} The incomplete attachment upload could not be cleaned up: ${cleanupError.message}`);
-    }
-    throw error;
-  }
+  const result = await transfers.send(file, "receipts", receiptId, onProgress);
+  return { imageUploadToken:result.uploadToken, imageFileId:result.fileId };
 }
 
 receiptForm.addEventListener("submit", async (event) => {
   event.preventDefault();
   const button = document.querySelector("#save-button");
+  if (button.disabled) return;
   const editingId = appState.editingReceiptId;
   const editingHasImage = appState.editingReceiptHasImage;
+  const revision = appState.editingRevision;
   let pendingImageUpload = null;
   button.disabled = true;
   button.textContent = editingId ? "Updating receipt…" : "Saving receipt…";
@@ -557,12 +686,9 @@ receiptForm.addEventListener("submit", async (event) => {
       });
       Object.assign(payload, pendingImageUpload);
     }
-    const result = await api(editingId ? `/api/receipts/${editingId}` : "/api/receipts", {
-      method: editingId ? "PUT" : "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(payload)
-    });
-    pendingImageUpload = null;
+    if (editingId) payload.revision = revision;
+    const result = await submission(editingId ? "/api/receipts/" + editingId : "/api/receipts", editingId ? "PUT":"POST", payload);
+    if (receiptImageInput.files[0]) transfers.forget(receiptImageInput.files[0]);
     receiptForm.reset();
     dateInput.value = localDateString();
     renderParticularsSelect();
@@ -579,29 +705,12 @@ receiptForm.addEventListener("submit", async (event) => {
             : editingHasImage ? "Receipt updated. Existing attachment was kept." : "Receipt updated."
           : "Receipt saved to the shared register."
     );
-    await loadReceipts(userHas("receipts:export"));
+    await synchronize("receipts", editingId || result.id);
   } catch (error) {
-    let message = error.message;
-    if (pendingImageUpload) {
-      try {
-        await api("/api/receipts/image-upload-sessions", {
-          method: "DELETE",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify(pendingImageUpload)
-        });
-      } catch (cleanupError) {
-        message += ` The uploaded attachment could not be cleaned up: ${cleanupError.message}`;
-      }
-    }
-    showMessage(formMessage, message, true);
-    if (error.message === "Sign in to continue.") {
-      setAuthenticated(null);
-    }
+    showMessage(formMessage,error.message,true);
   } finally {
     button.disabled = false;
-    setReceiptEditing(appState.editingReceiptId
-      ? { id: appState.editingReceiptId, hasImage: appState.editingReceiptHasImage, hasAttachment: appState.editingReceiptHasImage }
-      : null);
+    if (button.textContent.includes("…")) button.textContent = editingId ? "Update receipt" : "Save receipt";
   }
 });
 
@@ -617,24 +726,11 @@ document.querySelector("#receipt-cancel-edit").addEventListener("click", () => {
 
 async function loadVisitations() {
   showMessage(visitationFilterMessage, "");
-  try {
-    visitationList.replaceChildren(makeElement("div", "loading-state", "Loading visit proofs…"));
-    const params = new URLSearchParams();
-    for (const [key, value] of new FormData(visitationFilterForm)) {
-      if (typeof value === "string" && value.trim()) params.set(key, value.trim());
-    }
-    const query = params.size ? `?${params}` : "";
-    const { visitations, filters } = await api(`/api/visitations${query}`);
-    renderVisitationFilterOptions(filters);
-    renderVisitations(visitations);
-    return true;
-  } catch (error) {
-    visitationList.replaceChildren(makeElement("div", "empty-state", error.message));
-    visitationCountOutput.textContent = "—";
-    visitationImageCountOutput.textContent = "—";
-    showMessage(visitationFilterMessage, error.message, true);
-    return false;
+  const params = new URLSearchParams();
+  if (userHas("visitations:filter")) {
+    for (const [key,value] of new FormData(visitationFilterForm)) if (value) params.set(key,value);
   }
+  return loadPage("visitations",params);
 }
 
 function renderVisitationFilterOptions(filters) {
@@ -677,9 +773,8 @@ function updateVisitationBranchOptions() {
 
 function renderVisitations(visitations) {
   appState.visitations = visitations;
-  const imageCount = visitations.reduce((sum, visit) => sum + visit.attachments.length, 0);
-  visitationCountOutput.textContent = visitations.length.toLocaleString("en-PH");
-  visitationImageCountOutput.textContent = imageCount.toLocaleString("en-PH");
+  visitationCountOutput.textContent = pages.visitations.totalCount.toLocaleString("en-PH");
+  visitationImageCountOutput.textContent = pages.visitations.totalImages.toLocaleString("en-PH");
   if (!visitations.length) {
     const hasFilters = [...new FormData(visitationFilterForm).values()]
       .some((value) => typeof value === "string" && value.trim());
@@ -690,8 +785,11 @@ function renderVisitations(visitations) {
     ));
     return;
   }
-  const fragment = document.createDocumentFragment();
+  const nodes = [];
+  const existing = new Map([...visitationList.children].map(node => [node.record?.id,node]));
   for (const visit of visitations) {
+    const old = existing.get(visit.id);
+    if (old?.record && JSON.stringify(old.record) === JSON.stringify(visit)) { nodes.push(old); continue; }
     const isProofUpload = visit.clientName === "Proof upload";
     const item = makeElement("article", `receipt-item visitation-item${isProofUpload ? " proof-upload-item" : ""}`);
     const main = makeElement("div", "receipt-main");
@@ -732,29 +830,24 @@ function renderVisitations(visitations) {
       if (attachment.mimeType?.startsWith("image/")) {
         const link = makeElement("a", "receipt-image-link");
         link.href = attachment.path;
-        const image = makeElement("img", "receipt-image-thumbnail");
-        image.src = attachment.path;
-        image.alt = `Client visitation proof ${attachment.name}`;
-        image.loading = "lazy";
-        image.addEventListener("error", () => {
-          link.replaceChildren(makeElement("span", "visitation-image-fallback", `Open image: ${attachment.name}`));
-        }, { once: true });
-        link.append(image);
+        thumbnail(link,attachment.path,"Client visitation proof " + attachment.name);
         attachmentItem.append(link);
       }
       imageGrid.append(attachmentItem);
     }
     item.append(imageGrid);
-    fragment.append(item);
+    item.record = visit;
+    nodes.push(item);
   }
-  visitationList.replaceChildren(fragment);
+  reconcile(visitationList,nodes);
 }
 
 async function deleteVisitation(visit) {
   if (!window.confirm("Delete this proof upload? Its OneDrive images will also be deleted.")) return;
   try {
-    await api(`/api/visitations/${visit.id}`, { method: "DELETE" });
-    await loadVisitations();
+    const result = await api(`/api/visitations/${visit.id}`, { method:"DELETE" });
+    if (result.warning) window.alert(result.warning);
+    await synchronize("visitations",visit.id);
   } catch (error) {
     window.alert(error.message);
   }
@@ -767,56 +860,13 @@ async function uploadVisitationImageFile(file, onProgress) {
   if (!supportedExtensions.includes(extension)) {
     throw new Error("Choose JPG, JPEG, PNG, WebP, GIF, or HEIC images.");
   }
-  const session = await api("/api/visitations/image-upload-sessions", {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({
-      name: file.name,
-      type: file.type,
-      size: file.size
-    })
-  });
-  let fileId = null;
-  try {
-    for (let start = 0; start < file.size; start += session.chunkSize) {
-      const end = Math.min(start + session.chunkSize, file.size);
-      const result = await api("/api/visitations/image-upload-chunks", {
-        method: "PUT",
-        headers: {
-          "Content-Type": "application/octet-stream",
-          "X-Visitation-Upload-Token": session.uploadToken,
-          "Content-Range": `bytes ${start}-${end - 1}/${file.size}`
-        },
-        body: file.slice(start, end)
-      });
-      const isLastChunk = end === file.size;
-      if (isLastChunk && (!result.complete || !result.fileId)) {
-        throw new Error("OneDrive did not finish saving the image. Please try again.");
-      }
-      if (!isLastChunk && result.complete) {
-        throw new Error("OneDrive finished the image upload unexpectedly. Please try again.");
-      }
-      if (isLastChunk) fileId = result.fileId;
-      onProgress(Math.round(end / file.size * 100));
-    }
-    return { uploadToken: session.uploadToken, fileId };
-  } catch (error) {
-    try {
-      await api("/api/visitations/image-upload-sessions", {
-        method: "DELETE",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ uploadToken: session.uploadToken, fileId })
-      });
-    } catch (cleanupError) {
-      throw new Error(`${error.message} The incomplete image upload could not be cleaned up: ${cleanupError.message}`);
-    }
-    throw error;
-  }
+  return transfers.send(file, "visitations", null, onProgress);
 }
 
 visitationForm.addEventListener("submit", async (event) => {
   event.preventDefault();
   const button = document.querySelector("#visitation-save-button");
+  if (button.disabled) return;
   const files = Array.from(visitationImageInput.files || []);
   const pendingUploads = [];
   button.disabled = true;
@@ -830,30 +880,15 @@ visitationForm.addEventListener("submit", async (event) => {
         showMessage(visitationUploadSummary, `Uploading image ${index + 1} of ${files.length} (${percent}%)…`);
       }));
     }
-    const result = await api("/api/visitations", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ attachments: pendingUploads })
-    });
-    pendingUploads.length = 0;
+    const result = await submission("/api/visitations","POST",{attachments:pendingUploads});
+    files.forEach(file => transfers.forget(file));
     visitationForm.reset();
     showMessage(visitationUploadSummary, "");
     showMessage(visitationFormMessage, `Proof uploaded with ${result.attachments} image(s).`);
-    await loadVisitations();
+    await synchronize("visitations",result.id);
   } catch (error) {
-    for (const pending of pendingUploads) {
-      try {
-        await api("/api/visitations/image-upload-sessions", {
-          method: "DELETE",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify(pending)
-        });
-      } catch (cleanupError) {
-        console.error("Could not clean up incomplete visitation image upload:", cleanupError);
-      }
-    }
-    showMessage(visitationFormMessage, error.message, true);
-    if (error.message === "Sign in to continue.") setAuthenticated(null);
+    showMessage(visitationFormMessage,error.message,true);
+
   } finally {
     button.disabled = false;
     showMessage(visitationUploadSummary, "");
@@ -886,6 +921,7 @@ document.querySelector("#visitation-filter-clear").addEventListener("click", asy
 loginForm.addEventListener("submit", async (event) => {
   event.preventDefault();
   const button = document.querySelector("#login-button");
+  if (button.disabled) return;
   button.disabled = true;
   showMessage(loginMessage, "");
   try {
@@ -1003,16 +1039,16 @@ function updateEnteredByOptions() {
 document.querySelector("#filter-group").addEventListener("change", updateEnteredByOptions);
 
 async function loadWorkspaceData() {
-  const particularsResponse = await api("/api/particulars");
+  const [particularsResponse, {fields}] = await Promise.all([api("/api/particulars"),api("/api/fields")]);
   appState.particulars = particularsResponse.particulars;
   renderParticularsSelect();
-  const { fields } = await api("/api/fields");
   appState.fields = fields;
   renderReceiptFields();
   await loadReceipts();
 
-  const groupsResponse = await api("/api/groups");
-  appState.groups = groupsResponse.groups;
+  if (userHas("users:manage") || userHas("receipts:export") || userHas("groups:manage")) {
+    appState.groups = (await api("/api/groups")).groups;
+  }
   fillSelect(
     document.querySelector("#user-group"),
     appState.groups.map((group) => ({ label: group.name, value: group.id }))
@@ -1024,17 +1060,15 @@ async function loadWorkspaceData() {
     appState.users = [];
   }
   renderExportFilters();
-
-  const adminRequests = [];
-  if (userHas("users:manage")) adminRequests.push(loadUsers(), loadAdminOrganization());
-  if (userHas("groups:manage")) adminRequests.push(loadGroups());
-  if (userHas("fields:manage")) adminRequests.push(loadAdminFields());
-  if (userHas("particulars:manage")) adminRequests.push(loadAdminParticulars());
-  await Promise.all(adminRequests);
 }
 
 async function openWorkspace(user) {
   setAuthenticated(user);
+  const attachment = new URLSearchParams(location.search).get("receiptAttachment");
+  if (/^\d+$/.test(attachment)) {
+    history.replaceState(null,"","/index.html");
+    window.location.assign("/api/receipts/" + attachment + "/image");
+  }
   dateInput.value = localDateString();
   await loadWorkspaceData();
   if (appState.module === "visitation") await loadVisitationData();
@@ -1063,17 +1097,13 @@ document.querySelector("#export-button").addEventListener("click", async () => {
   button.disabled = true;
   showMessage(exportMessage, "");
   try {
-    const response = await fetch(`/api/receipts/export.xlsx${params.size ? `?${params}` : ""}`);
-    if (!response.ok) throw new Error((await response.json()).error || "Excel export failed.");
-    const url = URL.createObjectURL(await response.blob());
     const link = makeElement("a");
-    link.href = url;
-    link.download = `receipts-${localDateString()}.xlsx`;
+    link.href = "/api/receipts/export.xlsx?" + params;
+    link.download = "receipts-" + localDateString() + ".xlsx";
     document.body.append(link);
     link.click();
     link.remove();
-    URL.revokeObjectURL(url);
-    showMessage(exportMessage, "Filtered Excel workbook downloaded.");
+    showMessage(exportMessage,"Preparing filtered Excel workbook…");
   } catch (error) {
     showMessage(exportMessage, error.message, true);
   } finally {
@@ -1128,6 +1158,10 @@ document.querySelectorAll("[data-admin-open]").forEach((button) => {
   button.addEventListener("click", () => {
     appState.adminModule = button.dataset.adminOpen;
     showAdminPanes();
+    const adminLoaders = {users:loadUsers,groups:loadGroups,fields:loadAdminFields,particulars:loadAdminParticulars};
+    const loader = adminLoaders[button.dataset.adminOpen];
+    if (loader) loader().catch(error => window.alert(error.message));
+    if (button.dataset.adminOpen === "onedrive") loadOneDriveStatus();
     if (button.dataset.adminOpen === "visitation") loadAdminVisitationSettings();
     if (button.dataset.adminOpen === "organization") loadAdminOrganization();
   });
@@ -1924,12 +1958,15 @@ async function archiveField(field) {
   }
 }
 
+window.addEventListener("pageshow",event => {
+  if (event.persisted) window.location.reload();
+});
 dateInput.value = localDateString();
 restoreSession();
 
 if ("serviceWorker" in navigator) {
   window.addEventListener("load", () => {
-    navigator.serviceWorker.register("/service-worker.js").catch((error) => {
+    navigator.serviceWorker.register("/service-worker.js", {updateViaCache:"none"}).catch((error) => {
       console.error("Could not register offline app shell:", error);
     });
   });
