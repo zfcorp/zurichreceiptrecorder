@@ -13,7 +13,8 @@ const app = express();
 const port = Number(process.env.PORT || 3000);
 const bootstrapPassword = process.env.ACCOUNTING_PASSWORD;
 const sessionSecret = process.env.SESSION_SECRET;
-const isProduction = process.env.NODE_ENV === "production" || Boolean(process.env.VERCEL);
+const isRender = process.env.RENDER === "true";
+const isProduction = isRender || process.env.NODE_ENV === "production" || Boolean(process.env.VERCEL);
 const sessionCookie = "receipt_session";
 const bootstrapUsername = (process.env.ADMIN_USERNAME || "admin").trim();
 const permissions = [
@@ -1230,12 +1231,16 @@ function isSameOriginSubmission(req) {
   if (origin === undefined) return true; // Non-browser clients can omit Origin.
   if (!origin || origin === "null") return false;
 
-  // Vercel preserves the browser-facing Host on previews and custom domains.
   // Never take a client-supplied X-Forwarded-Host as an additional trusted origin.
   const host = req.get("host");
   if (!host || /[\s,\\/@?#]/.test(host)) return false;
   try {
-    const target = new URL(req.protocol + "://" + host);
+    // Render terminates public HTTPS and forwards HTTP to Node. Use the service's
+    // own hostname without extending Express proxy trust to other request headers.
+    const target = new URL((isRender ? "https" : req.protocol) + "://" + host);
+    if (isRender && target.host === process.env.RENDER_EXTERNAL_HOSTNAME) {
+      return origin === target.origin;
+    }
     if (!isProduction || !process.env.APP_URL) return origin === target.origin;
     // The browser and the HTTPS request must agree, even on an alternate domain.
     if (req.secure && site === "same-origin") return origin === target.origin;

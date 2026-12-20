@@ -7,8 +7,10 @@ const os = require("node:os");
 const path = require("node:path");
 
 const directory = fs.mkdtempSync(path.join(os.tmpdir(), "receipt-origin-"));
+const renderHost = "receipts-test.onrender.com";
 Object.assign(process.env, {
   NODE_ENV: "production", VERCEL: "", APP_URL: "https://receipts.example.test/", API_METRICS: "0",
+  RENDER: "true", RENDER_EXTERNAL_HOSTNAME: renderHost,
   DATA_DIR: directory, SUPABASE_DB_URL: "", DATABASE_URL: "", SUPABASE_URL: "",
   ADMIN_USERNAME: "testadmin", ACCOUNTING_PASSWORD: "test-only-password",
   SESSION_SECRET: "test-only-preview-session-secret-32", PORT: "0"
@@ -72,5 +74,30 @@ test("visitation writes reject other sites, sibling origins and spoofed forwardi
     { origin: "null" }
   ]) {
     assert.equal(await submit(headers), 403, JSON.stringify(headers));
+  }
+});
+
+test("Render HTTPS uploads survive internal HTTP forwarding only on the service hostname", async t => {
+  app.set("trust proxy", false);
+  const originalUrl = process.env.APP_URL;
+  t.after(() => {
+    process.env.APP_URL = originalUrl;
+    app.set("trust proxy", 1);
+  });
+  const headers = { host: renderHost, origin: "https://" + renderHost, "sec-fetch-site": "same-origin" };
+  for (const url of [originalUrl, ""]) {
+    process.env.APP_URL = url;
+    assert.equal(await submit(headers), 401);
+    assert.equal(await submit(headers, "image-upload-chunks", "PUT"), 401);
+    assert.equal(await submit(headers, ""), 401);
+    assert.equal(await submit({ host: renderHost, origin: headers.origin }), 401);
+    for (const other of [
+      { origin: "http://" + renderHost },
+      { origin: "https://" + renderHost + ":444" },
+      { origin: "https://unrelated.onrender.com" },
+      { host: "unrelated.onrender.com", "x-forwarded-host": renderHost },
+      { "sec-fetch-site": "cross-site" },
+      { origin: "null" }
+    ]) assert.equal(await submit({ ...headers, ...other }), 403);
   }
 });
