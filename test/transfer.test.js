@@ -46,6 +46,27 @@ for (const scenario of ["cors","lost","throttled"]) test("resume direct upload a
   if (scenario==="throttled") assert.ok(pauses[0]>=2000);
 });
 
+test("retries reuse an upload only for the same entry assignment", async () => {
+  const starts = [];
+  const transfers = createTransfers(async (path, options) => {
+    if (path.endsWith("sessions")) {
+      const {organizationUnitId} = JSON.parse(options.body);
+      starts.push(organizationUnitId);
+      return {uploadToken: "unit-" + organizationUnitId, chunkSize: 10, expiresAt: Date.now() + 60000};
+    }
+    assert.ok(path.endsWith("chunks"));
+    return {fileId: "file-" + starts.length};
+  }, new AbortController().signal);
+  const file = new File(["data"], "proof.jpg");
+  const send = id => transfers.send(file, "visitations", null, () => {}, id);
+  const first = send(7);
+  await assert.rejects(send(9), /current upload/);
+  assert.deepEqual(await first, {uploadToken: "unit-7", fileId: "file-1"});
+  assert.deepEqual(await send(7), await first);
+  assert.deepEqual(await send(9), {uploadToken: "unit-9", fileId: "file-2"});
+  assert.deepEqual(starts, [7, 9]);
+});
+
 test("upload sessions bind identity, ownership, scope, destination and content before use", async t => {
   const {storage} = require("../drive");
   const SQLite = require("better-sqlite3");

@@ -100,6 +100,9 @@ test("homepage redirects to the static app shell", async () => {
   assert.match(html, /id="visitation-filter-preview"/);
   assert.match(html, /data-admin-open="organization"/);
   assert.match(html, /id="organization-assignment-form"/);
+  for (const form of ["receipt", "visitation"]) {
+    assert.ok(html.includes(`id="${form}-unit" name="organizationUnitId" required`));
+  }
 });
 
 test("client visitation form collects proof images without requiring visit details", async () => {
@@ -1247,7 +1250,7 @@ test("administrator password reset forces a new password and revokes all account
   assert.equal(alice.mustChangePassword, false);
 });
 
-test("organization assignments scope receipts and visitations and tag new receipts with the primary unit", async () => {
+test("organization scope, primary defaults and direct assignment choices for receipts and visitations", async () => {
   const createUnit = async (name, type, parentId) => {
     const response = await post("/api/admin/organization/units", { name, type, parentId }, adminCookie);
     assert.equal(response.status, 201, await response.clone().text());
@@ -1291,6 +1294,27 @@ test("organization assignments scope receipts and visitations and tag new receip
   }))).users.find((user) => user.id === readerId);
   assert.deepEqual(savedAssignment.unitIds, [areaNorthId, branchSouthOneId]);
   assert.equal(savedAssignment.primaryUnitId, areaNorthId);
+
+  const myUnits = async cookie => (await json(await fetch(`${baseUrl}/api/organization/assignments`, {
+    headers: { cookie }
+  }))).units;
+  assert.equal((await fetch(`${baseUrl}/api/organization/assignments`)).status, 401);
+  assert.deepEqual(await myUnits(readerCookie), [
+    {id: areaNorthId, name: "Area North", type: "area", areaName: null, isPrimary: true},
+    {id: branchSouthOneId, name: "South Branch 1", type: "branch", areaName: "Area South", isPrimary: false}
+  ]);
+  for (const kind of ["receipts", "visitations"]) {
+    for (const path of [`/api/${kind}`, `/api/${kind}/image-upload-sessions`]) {
+      const file = {name: "proof.jpg", type: "image/jpeg", size: 3};
+      for (const organizationUnitId of [branchNorthOneId, branchSouthTwoId, areaSouthId, headOfficeId]) {
+        const denied = await post(path, {...file, organizationUnitId}, readerCookie);
+        assert.equal(denied.status, 403, "Inherited access and unassigned units cannot be used for entry");
+      }
+      for (const organizationUnitId of [null, 0, "1", 1.5]) {
+        assert.equal((await post(path, {...file, organizationUnitId}, readerCookie)).status, 400);
+      }
+    }
+  }
 
   const insertReceipt = async (number, unitId, onedriveFileId = null) => {
     const result = await server.database.prepare(`
@@ -1459,6 +1483,7 @@ test("organization assignments scope receipts and visitations and tag new receip
   assert.equal(outsideDelete.status, 403);
 
   const unassignedCookie = await login("bulkstaff", "Permanent-password-01");
+  assert.deepEqual(await myUnits(unassignedCookie), []);
   const unassignedCreate = await post("/api/receipts", {
     date: "2026-10-14",
     siOrNumber: "ORG-UNASSIGNED",
@@ -1481,7 +1506,7 @@ test("organization assignments scope receipts and visitations and tag new receip
       account_email = excluded.account_email
   `).run(Date.now() + 3600000);
   const originalFetch = global.fetch;
-  const uploadFileId = "org-primary-receipt-file";
+  let uploadFileId = "org-primary-receipt-file";
   const uploadUrl = "https://contoso.up.1drv.com/org-primary-upload";
   let uploadedFileName = "";
   const imageSize = 3;
@@ -1558,6 +1583,23 @@ test("organization assignments scope receipts and visitations and tag new receip
       SELECT organization_unit_id FROM receipts WHERE id = ?
     `).get(createdReceipt.id);
     assert.equal(savedPrimaryReceipt.organization_unit_id, areaNorthId);
+
+    uploadFileId = "org-branch-receipt-file";
+    const branchSession = await json(await post("/api/receipts/image-upload-sessions", {
+      name: "branch.jpg", type: "image/jpeg", size: imageSize, organizationUnitId: branchSouthOneId
+    }, readerCookie));
+    const branchPayload = {
+      date: "2026-10-14", siOrNumber: "ORG-BRANCH-CREATE", particulars: "Repairs", amount: 10,
+      customValues: { [customFieldId]: "Finance" }, organizationUnitId: branchSouthOneId,
+      imageUploadToken: branchSession.uploadToken, imageFileId: uploadFileId
+    };
+    const wrongUnit = await post("/api/receipts", {...branchPayload, organizationUnitId: areaNorthId}, readerCookie);
+    assert.equal(wrongUnit.status, 403, "An upload cannot be reused under another assigned unit");
+    const branchEntry = await json(await post("/api/receipts", branchPayload, readerCookie));
+    assert.equal((await server.database.prepare(
+      "SELECT organization_unit_id FROM receipts WHERE id = ?"
+    ).get(branchEntry.id)).organization_unit_id, branchSouthOneId);
+    assert.equal((await myUnits(readerCookie)).find(unit => unit.isPrimary).id, areaNorthId);
   } finally {
     global.fetch = originalFetch;
     if (previousOneDriveAuth) {
@@ -1774,6 +1816,7 @@ test("organization assignments scope receipts and visitations and tag new receip
     const imageUploadSession = await json(await post("/api/visitations/image-upload-sessions", {
       name: "proof.jpg",
       type: "image/jpeg",
+      organizationUnitId: branchSouthOneId,
       size: 3
     }, readerCookie));
     const imageBytes = Buffer.from([0xff, 0xd8, 0xff]);
@@ -1790,13 +1833,24 @@ test("organization assignments scope receipts and visitations and tag new receip
     assert.equal(uploadedChunk.status, 200, await uploadedChunk.clone().text());
     const uploadedImage = await json(uploadedChunk);
     assert.equal(uploadedImage.complete, true);
-    const visitationSave = await post("/api/visitations", {
+    const proofPayload = {
+      organizationUnitId: branchSouthOneId,
       attachments: [{
         uploadToken: imageUploadSession.uploadToken,
         fileId: uploadedImage.fileId
       }]
-    }, readerCookie);
+    };
+    await assignOrganizationUnits(readerId, [areaNorthId], areaNorthId);
+    assert.equal((await post("/api/visitations/image-upload-status", {
+      uploadToken: imageUploadSession.uploadToken
+    }, readerCookie)).status, 403);
+    assert.equal((await post("/api/visitations", proofPayload, readerCookie)).status, 403);
+    await assignOrganizationUnits(readerId, [areaNorthId, branchSouthOneId], areaNorthId);
+    const visitationSave = await post("/api/visitations", proofPayload, readerCookie);
     assert.equal(visitationSave.status, 201, await visitationSave.clone().text());
+    assert.deepEqual(await server.database.prepare(
+      "SELECT organization_unit_id, branch FROM client_visitations WHERE id = ?"
+    ).get((await visitationSave.json()).id), {organization_unit_id: branchSouthOneId, branch: "South Branch 1"});
     const savedVisitations = await json(await fetch(`${baseUrl}/api/visitations`, {
       headers: { cookie: readerCookie }
     }));
@@ -1806,6 +1860,7 @@ test("organization assignments scope receipts and visitations and tag new receip
     const savedProof = savedVisitations.visitations.find((visitation) =>
       visitation.attachments.some((attachment) => attachment.name === "proof.jpg")
     );
+    assert.equal(savedProof.branch, "Area South / South Branch 1");
     const visibleImage = await fetch(`${baseUrl}${savedProof.attachments[0].path}`, {
       redirect:"manual", headers:{cookie: readerCookie}
     });

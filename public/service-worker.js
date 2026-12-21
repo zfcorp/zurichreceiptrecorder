@@ -1,6 +1,6 @@
-const CACHE_NAME = "receipt-recorder-shell-v14";
-const APP_SHELL = ["/index.html", "/styles.css?v=transfer-1", "/transfer.js?v=transfer-1",
-  "/app.js?v=transfer-1", "/manifest.webmanifest", "/icon.svg"];
+const CACHE_NAME = "receipt-recorder-shell-v15";
+const APP_SHELL = ["/index.html", "/styles.css?v=assignments-1", "/transfer.js?v=assignments-1",
+  "/app.js?v=assignments-1", "/manifest.webmanifest", "/icon.svg"];
 
 self.addEventListener("install", event => {
   event.waitUntil(caches.open(CACHE_NAME).then(cache =>

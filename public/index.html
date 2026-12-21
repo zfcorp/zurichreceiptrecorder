@@ -8,9 +8,9 @@
     <title>Zurich Finance Corporation</title>
     <link rel="manifest" href="/manifest.webmanifest">
     <link rel="icon" href="/icon.svg" type="image/svg+xml">
-    <link rel="stylesheet" href="/styles.css?v=transfer-1">
-    <script src="/transfer.js?v=transfer-1" defer></script>
-    <script src="/app.js?v=transfer-1" defer></script>
+    <link rel="stylesheet" href="/styles.css?v=assignments-1">
+    <script src="/transfer.js?v=assignments-1" defer></script>
+    <script src="/app.js?v=assignments-1" defer></script>
   </head>
   <body>
     <main class="page-shell">
@@ -92,6 +92,12 @@
             </span>
           </div>
           <form id="receipt-form">
+            <div class="entry-unit">
+              <label for="receipt-unit">Assigned area or branch <span class="required">*</span></label>
+              <select id="receipt-unit" name="organizationUnitId" required disabled>
+                <option value="">Loading assignments…</option>
+              </select>
+            </div>
             <label for="receipt-date">Date <span class="required">*</span></label>
             <input id="receipt-date" name="date" type="date" required>
 
@@ -117,7 +123,7 @@
             <p class="receipt-owner">Upload an image, PDF, Word, Excel, PowerPoint, TXT, or CSV file. Maximum 15 MB.</p>
             <p class="receipt-owner" id="receipt-image-current" hidden></p>
             <div id="custom-inputs"></div>
-            <button class="primary-button" id="save-button" type="submit">
+            <button class="primary-button" id="save-button" type="submit" disabled>
               <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12.5 9.5 17 19 7.5" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>
               Save receipt
             </button>
@@ -190,11 +196,17 @@
             </span>
           </div>
           <form id="visitation-form">
+            <div class="entry-unit">
+              <label for="visitation-unit">Assigned area or branch <span class="required">*</span></label>
+              <select id="visitation-unit" name="organizationUnitId" required disabled>
+                <option value="">Loading assignments…</option>
+              </select>
+            </div>
             <label for="visitation-images">Proof images <span class="required">*</span></label>
             <input id="visitation-images" name="visitationImages" type="file" accept=".jpg,.jpeg,.png,.webp,.gif,.heic" multiple required>
-            <p class="visitation-help">Upload 1–10 images. JPG, PNG, WebP, GIF, or HEIC; each image can be up to 15 MB. Your primary organization unit controls who can view the proof in this app.</p>
+            <p class="visitation-help">Upload 1–10 images (JPG, PNG, WebP, GIF or HEIC) up to 15 MB each. All images use the same selected assignment.</p>
             <p class="visitation-upload-summary" id="visitation-upload-summary" role="status" aria-live="polite"></p>
-            <button class="primary-button" id="visitation-save-button" type="submit">
+            <button class="primary-button" id="visitation-save-button" type="submit" disabled>
               <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12.5 9.5 17 19 7.5" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>
               Upload proof
             </button>
@@ -358,11 +370,11 @@
               <div class="admin-section-heading">
                 <div>
                   <h3>Organization structure</h3>
-                  <p>Set up Head Office, areas, and branches. Assign users to one or more units and choose where their new receipts and visitation proofs belong.</p>
+                  <p>Set up Head Office, areas, and branches. Assign users to the units they can choose when saving receipts and visitation proofs.</p>
                 </div>
               </div>
             </div>
-            <p class="organization-scope-note">Organization visibility is applied in addition to each user's permission group. Existing records stay unchanged; new records use the user's primary unit. Users still need the appropriate group permission to view entries from other people.</p>
+            <p class="organization-scope-note">New entries default to the primary unit. Users can choose any unit you assign directly. Assigning an area includes its branches for viewing, but you must also select a branch to let the user file entries there. Group permissions still apply. Existing records keep their original unit.</p>
             <div class="organization-layout">
               <section class="organization-card">
                 <form class="admin-form" id="organization-unit-form">

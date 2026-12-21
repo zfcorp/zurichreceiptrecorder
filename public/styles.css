@@ -190,6 +190,10 @@ textarea { min-height: 94px; padding: 12px 13px; resize: vertical; line-height: 
 input::placeholder, textarea::placeholder { color: #a2aea8; }
 input:focus, textarea:focus, select:focus { border-color: #33a47f; box-shadow: 0 0 0 4px rgba(15, 90, 71, .08); }
 .entry-card form > label:not(:first-of-type) { margin-top: 15px; }
+.entry-unit { margin-bottom: 15px; }
+.entry-unit select { text-overflow: ellipsis; }
+.entry-unit select:disabled { background: #f5f8f6; color: #456357; opacity: 1; }
+.entry-card form:not([aria-busy="true"]) .primary-button:disabled { cursor: not-allowed; }
 .amount-input { position: relative; }
 .amount-input > span { position: absolute; z-index: 1; left: 13px; top: 11px; color: #668176; font-size: 14px; }
 .amount-input input { padding-left: 29px; }

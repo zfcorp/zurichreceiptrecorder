@@ -25,10 +25,15 @@ function createTransfers(api, signal, pause = ms => new Promise(resolve => setTi
   const sessions = new WeakMap();
 
   const running = new WeakMap();
-  function send(file, kind, receiptId, progress) {
-    if (running.has(file)) return running.get(file);
+  function send(file, kind, receiptId, progress, organizationUnitId) {
+    const scope = [kind, receiptId, organizationUnitId].join(":");
+    const active = running.get(file);
+    if (active) {
+      if (active.scope !== scope) return Promise.reject(Error("Wait for the current upload to finish."));
+      return active.operation;
+    }
     const outcome = { retries:0, failed:false };
-    const operation = upload(file,kind,receiptId,progress,outcome)
+    const operation = upload(file, {kind, receiptId, organizationUnitId, scope}, progress, outcome)
       .catch(error => { outcome.failed = true; throw error; })
       .finally(() => {
         running.delete(file);
@@ -37,19 +42,18 @@ function createTransfers(api, signal, pause = ms => new Promise(resolve => setTi
             body:JSON.stringify(outcome)}).catch(()=>{});
         }
       });
-    running.set(file,operation);
+    running.set(file,{scope, operation});
     return operation;
   }
 
-  async function upload(file, kind, receiptId, progress, outcome) {
+  async function upload(file, {kind, receiptId, organizationUnitId, scope}, progress, outcome) {
     const route = "/api/" + kind + "/image-upload-";
     const post = (suffix, body) => api(route + suffix, {
       method:"POST", headers:{"Content-Type":"application/json"}, body:JSON.stringify(body)
     });
-    const scope = kind + ":" + receiptId;
     let session = sessions.get(file);
     if (!session || session.scope !== scope || session.expiresAt <= Date.now()) {
-      session = await post("sessions", { name:file.name, type:file.type, size:file.size, receiptId });
+      session = await post("sessions", { name:file.name, type:file.type, size:file.size, receiptId, organizationUnitId });
       Object.assign(session, { scope, direct:!!session.uploadUrl, ranges:["0-"] });
       sessions.set(file, session);
     }

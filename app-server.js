@@ -463,10 +463,7 @@ async function createReceiptImageUploadSession(request) {
     if (!request.user.permissions.includes("receipts:create")) {
       throw imageInputError("Your user group cannot create receipts.", 403);
     }
-    unitId = (await getPrimaryOrganizationUnit(request.user.id))?.id;
-    if (!unitId) {
-      throw imageInputError("Ask an administrator to assign your primary organization unit before creating receipts.", 403);
-    }
+    unitId = (await getEntryUnit(request.user.id, request.body?.organizationUnitId)).id;
   } else {
     if (!Number.isSafeInteger(receiptId) || receiptId <= 0) {
       throw imageInputError("Select a valid receipt.", 400);
@@ -734,10 +731,7 @@ async function createVisitationUploadSession(request) {
   if (!request.user.permissions.includes("visitations:create")) {
     throw imageInputError("Your user group cannot create client visitation proofs.", 403);
   }
-  const primaryUnit = await getPrimaryOrganizationUnit(request.user.id);
-  if (!primaryUnit) {
-    throw imageInputError("Ask an administrator to assign your primary organization unit before uploading visitation proofs.", 403);
-  }
+  const unit = await getEntryUnit(request.user.id, request.body?.organizationUnitId);
   const attachment = validateVisitationImage(name, type, size);
   if (!process.env.MICROSOFT_CLIENT_ID || !process.env.MICROSOFT_CLIENT_SECRET) {
     throw imageInputError("Microsoft credentials are not configured on the server.", 503);
@@ -784,7 +778,7 @@ async function createVisitationUploadSession(request) {
     size,
     type: attachment.type,
     userId: request.user.id,
-    organizationUnitId: primaryUnit.id,
+    organizationUnitId: unit.id,
     accountEmail,
     expiresAt
   });
@@ -1132,13 +1126,25 @@ function userCan(permission, receipt, user) {
     (user.permissions.includes(permission) && receipt.created_by === user.id);
 }
 
-async function getPrimaryOrganizationUnit(userId) {
-  return database.prepare(`
-    SELECT organization_units.id, organization_units.name, organization_units.unit_type
-    FROM user_organization_units
-    JOIN organization_units ON organization_units.id = user_organization_units.organization_unit_id
-    WHERE user_organization_units.user_id = ? AND user_organization_units.is_primary = 1
-  `).get(userId);
+// Entries require a direct assignment. Descendant access is for viewing existing records.
+// Older clients omit the unit and continue to use the administrator's default.
+async function getEntryUnit(userId, unitId) {
+  const usePrimary = unitId === undefined;
+  if (!usePrimary && (!Number.isSafeInteger(unitId) || unitId <= 0)) {
+    throw invalid("Choose a valid area or branch.");
+  }
+  const unit = await database.prepare(`
+    SELECT u.id, u.name
+    FROM user_organization_units a
+    JOIN organization_units u ON u.id = a.organization_unit_id
+    WHERE a.user_id = ? AND ${usePrimary ? "a.is_primary = 1" : "a.organization_unit_id = ?"}
+  `).get(...(usePrimary ? [userId] : [userId, unitId]));
+  if (!unit) {
+    throw invalid(usePrimary
+      ? "Ask an administrator to assign your primary organization unit before creating entries."
+      : "You are no longer assigned to this area or branch. Refresh your assignments and try again.", 403);
+  }
+  return unit;
 }
 
 async function userCanAccessOrganizationUnit(userId, organizationUnitId) {
@@ -1315,6 +1321,20 @@ const loginLimiter = rateLimit({
 
 app.get("/api/auth/me", requireAuth, (request, response) => response.json({ user: request.user }));
 
+app.get("/api/organization/assignments", requireAuth, async (request, response) => {
+  const rows = await database.prepare(`
+    SELECT u.id, u.name, u.unit_type, parent.name AS area_name, a.is_primary
+    FROM user_organization_units a
+    JOIN organization_units u ON u.id = a.organization_unit_id
+    LEFT JOIN organization_units parent ON parent.id = u.parent_id AND u.unit_type = 'branch'
+    WHERE a.user_id = ?
+    ORDER BY a.is_primary DESC, parent.name COLLATE NOCASE, u.name COLLATE NOCASE
+  `).all(request.user.id);
+  response.json({ units: rows.map(row => ({
+    id: row.id, name: row.name, type: row.unit_type, areaName: row.area_name, isPrimary: Boolean(row.is_primary)
+  })) });
+});
+
 app.get("/api/onedrive/status", requirePermission("users:manage"), async (_request, response) => {
   const saved = await database.prepare("SELECT account_email FROM onedrive_auth WHERE id=1").get();
   response.json({
@@ -1437,9 +1457,9 @@ for (const kind of ["receipts", "visitations"]) {
       const row = await database.prepare("SELECT created_by,organization_unit_id FROM receipts WHERE id=?").get(session.receiptId);
       if (!row || !userCan("receipts:edit_own", row, req.user) ||
           !await userCanAccessOrganizationUnit(req.user.id, row.organization_unit_id)) throw invalid("Permission denied.", 403);
-    } else if (!req.user.permissions.includes(kind + ":create") ||
-        (session.organizationUnitId && (await getPrimaryOrganizationUnit(req.user.id))?.id !== session.organizationUnitId)) {
-      throw invalid("Upload permission changed.", 403);
+    } else {
+      if (!req.user.permissions.includes(kind + ":create")) throw invalid("Upload permission changed.", 403);
+      await getEntryUnit(req.user.id, session.organizationUnitId);
     }
     return session;
   }
@@ -1804,8 +1824,12 @@ async function submit(req, unit, verify, persist) {
         JSON.stringify(JSON.parse(current.permissions_json)) !== JSON.stringify(req.user.permissions)) {
       throw invalid("Your session permissions changed. Refresh and try again.",403);
     }
-    if (unit && !(yield tx.prepare("SELECT 1 FROM user_organization_units WHERE user_id=? AND organization_unit_id=? AND is_primary=1" + lock).get(req.user.id, unit))) {
-      throw invalid("Your primary unit changed. Refresh and try again.",403);
+    if (unit) {
+      const primaryOnly = req.body.organizationUnitId === undefined ? " AND is_primary=1" : "";
+      const assigned = yield tx.prepare(
+        "SELECT 1 FROM user_organization_units WHERE user_id=? AND organization_unit_id=?" + primaryOnly + lock
+      ).get(req.user.id, unit);
+      if (!assigned) throw invalid("Your assignment changed. Refresh your assignments and try again.", 403);
     }
     for (const file of files) {
       if (file.sessionId) {
@@ -1833,16 +1857,11 @@ app.post("/api/transfers/outcome", requireAuth, (req,res) => {
 });
 
 app.post("/api/visitations", requirePermission("visitations:create"), async (request, response) => {
-  const primaryUnit = await getPrimaryOrganizationUnit(request.user.id);
-  if (!primaryUnit) {
-    return response.status(403).json({
-      error: "Ask an administrator to assign your primary organization unit before uploading visitation proofs."
-    });
-  }
+  const unit = await getEntryUnit(request.user.id, request.body?.organizationUnitId);
   const requestedDate = request.body?.date;
   const visitDate = requestedDate || new Date().toISOString().slice(0, 10);
   const clientName = (typeof request.body?.clientName === "string" ? request.body.clientName.trim() : "") || "Proof upload";
-  const branchName = primaryUnit.name;
+  const branchName = unit.name;
   const contactPerson = typeof request.body?.contactPerson === "string" ? request.body.contactPerson.trim() : "";
   const location = typeof request.body?.location === "string" ? request.body.location.trim() : "";
   const notes = typeof request.body?.notes === "string" ? request.body.notes.trim() : "";
@@ -1857,10 +1876,10 @@ app.post("/api/visitations", requirePermission("visitations:create"), async (req
   if (uploadInputs.length > MAX_VISITATION_FILES || new Set(uploadInputs.map(a => a?.fileId)).size !== uploadInputs.length) {
     throw invalid("Choose up to ten distinct proof images.");
   }
-  const saved = await submit(request, primaryUnit.id, async () => {
+  const saved = await submit(request, unit.id, async () => {
     const attachments = [];
     for (const input of uploadInputs) {
-      attachments.push(await drive.complete(input?.uploadToken, "visitations", input?.fileId, request.user.id, undefined, primaryUnit.id));
+      attachments.push(await drive.complete(input?.uploadToken, "visitations", input?.fileId, request.user.id, undefined, unit.id));
     }
     return attachments;
   }, function* (tx, attachments) {
@@ -1872,7 +1891,7 @@ app.post("/api/visitations", requirePermission("visitations:create"), async (req
       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
     `).run(
       visitDate, clientName, branchName || "General", contactPerson, location, notes,
-      request.user.id, primaryUnit.id, request.user.displayName
+      request.user.id, unit.id, request.user.displayName
     );
     const visitationId = Number(visitationResult.lastInsertRowid);
     for (const attachment of attachments) {
@@ -2091,12 +2110,7 @@ app.get("/api/receipts", requireAuth, async (request, response) => {
 });
 
 app.post("/api/receipts", requirePermission("receipts:create"), async (request, response) => {
-  const primaryUnit = await getPrimaryOrganizationUnit(request.user.id);
-  if (!primaryUnit) {
-    return response.status(403).json({
-      error: "Ask an administrator to assign your primary organization unit before creating receipts."
-    });
-  }
+  const unit = await getEntryUnit(request.user.id, request.body?.organizationUnitId);
   const { date, siOrNumber, amount } = request.body || {};
   const amountNumber = typeof amount === "number" || typeof amount === "string" ? Number(amount) : NaN;
   if (!validDate(date)) return response.status(400).json({ error: "Enter a valid receipt date." });
@@ -2111,7 +2125,7 @@ app.post("/api/receipts", requirePermission("receipts:create"), async (request, 
   const customResult = validateCustomValues(request.body?.customValues || {}, await visibleFields());
   if (customResult.error) return response.status(400).json({ error: customResult.error });
 
-  const saved = await submit(request, primaryUnit.id, () => receiptFiles(request, null, primaryUnit.id), function* (tx, [uploadedImage]) {
+  const saved = await submit(request, unit.id, () => receiptFiles(request, null, unit.id), function* (tx, [uploadedImage]) {
     const result = yield tx.prepare(`
       INSERT INTO receipts (
         receipt_date, si_or_number, particulars, particulars_category, particulars_detail,
@@ -2127,7 +2141,7 @@ app.post("/api/receipts", requirePermission("receipts:create"), async (request, 
       date, si_or_number: siOrNumber.trim(), particulars: particularsResult.particulars,
       particulars_category: particularsResult.category, particulars_detail: particularsResult.detail,
       amount_cents: Math.round(amountNumber * 100), custom_values: JSON.stringify(customResult.values),
-      created_by: request.user.id, organization_unit_id: primaryUnit.id,
+      created_by: request.user.id, organization_unit_id: unit.id,
       created_by_name: request.user.displayName,
       image_url: uploadedImage?.webUrl || null,
       onedrive_file_id: uploadedImage?.fileId || null,

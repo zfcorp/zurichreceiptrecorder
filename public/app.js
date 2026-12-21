@@ -14,6 +14,7 @@ const loginMessage = document.querySelector("#login-message");
 const passwordChangeForm = document.querySelector("#password-change-form");
 const passwordChangeMessage = document.querySelector("#password-change-message");
 const receiptForm = document.querySelector("#receipt-form");
+const receiptUnit = document.querySelector("#receipt-unit");
 const dateInput = document.querySelector("#receipt-date");
 const formMessage = document.querySelector("#form-message");
 const receiptList = document.querySelector("#receipt-list");
@@ -26,6 +27,7 @@ const receiptImageInput = document.querySelector("#receipt-image");
 const oneDriveStatus = document.querySelector("#onedrive-status");
 const oneDriveConnectButton = document.querySelector("#onedrive-connect-button");
 const visitationForm = document.querySelector("#visitation-form");
+const visitationUnit = document.querySelector("#visitation-unit");
 const visitationImageInput = document.querySelector("#visitation-images");
 const visitationFilterForm = document.querySelector("#visitation-filter-form");
 const visitationAreaFilter = document.querySelector("#visitation-filter-area");
@@ -183,6 +185,7 @@ function setAuthenticated(user) {
       document.querySelector("#"+kind+"-more").hidden = true;
     }
     for (const form of document.forms) form.reset();
+    for (const select of [receiptUnit, visitationUnit]) select.replaceChildren();
     for (const key of Object.keys(appState)) {
       if (Array.isArray(appState[key])) appState[key] = [];
       if (key.startsWith("editing")) appState[key] = null;
@@ -216,6 +219,7 @@ function setAuthenticated(user) {
   const sidebarAdminLink = document.querySelector("#sidebar-admin-link");
   if (sidebarAdminLink) sidebarAdminLink.hidden = !hasAdministration;
   document.querySelector(".entry-card").hidden = !userHas("receipts:create");
+  document.querySelector(".visitation-card").hidden = !userHas("visitations:create");
   exportPanel.hidden = !userHas("receipts:export");
   showAdminPanes();
   const hasVisitationAccess = user && [
@@ -281,6 +285,7 @@ document.querySelectorAll(".module-tab").forEach((tab) => {
     appState.module = tab.dataset.module;
     showModule();
     setSidebarExpanded(false);
+    loadEntryUnits();
     if (appState.module === "visitation") await loadVisitationData();
   });
 });
@@ -353,6 +358,49 @@ function renderReceiptFields(values = {}) {
     }
     wrapper.append(label, createCustomControl(field, values[String(field.id)] || ""));
     container.append(wrapper);
+  }
+}
+
+function updateEntryControls(select) {
+  const editing = select === receiptUnit && Boolean(appState.editingReceiptId);
+  const busy = select.form.getAttribute("aria-busy") === "true";
+  select.parentElement.hidden = editing;
+  select.disabled = editing || busy || select.options.length < 2;
+  select.form.querySelector("button[type=submit]").disabled = busy || (!editing && !select.value);
+}
+
+async function loadEntryUnits() {
+  if (!userHas("receipts:create") && !userHas("visitations:create")) return;
+  let units;
+  try {
+    ({ units } = await api("/api/organization/assignments"));
+  } catch (error) {
+    if (!appState.user || error.name === "AbortError") return;
+    for (const select of [receiptUnit, visitationUnit]) {
+      if (!select.value) select.replaceChildren(new Option("Refresh to load assignments", ""));
+      showMessage(select.form.querySelector(".form-message"), "Could not load assignments. Use Refresh to try again.", true);
+    }
+    return;
+  }
+  for (const select of [receiptUnit, visitationUnit]) {
+    if (select.form.getAttribute("aria-busy") === "true") continue;
+    const previous = select.value;
+    const keepChoice = previous && !select.selectedOptions[0].defaultSelected;
+    select.replaceChildren();
+    for (const unit of units) {
+      const name = unit.type === "branch" ? `${unit.areaName} / ${unit.name}` : unit.name;
+      const label = unit.isPrimary && units.length > 1 ? `${name} (primary)` : name;
+      select.add(new Option(label, String(unit.id), unit.isPrimary, unit.isPrimary));
+    }
+    if (!units.length) {
+      select.add(new Option("No assignment · Contact admin", ""));
+    } else if (keepChoice && units.some(unit => String(unit.id) === previous)) {
+      select.value = previous;
+    }
+    if (previous && select.value !== previous) {
+      showMessage(select.form.querySelector(".form-message"), "Your assignments changed. Check the selected unit before saving.", true);
+    }
+    updateEntryControls(select);
   }
 }
 
@@ -606,6 +654,7 @@ function synchronize(kind, recordId) {
 
 function setReceiptEditing(receipt = null) {
   appState.editingReceiptId = receipt?.id ?? null;
+  updateEntryControls(receiptUnit);
   appState.editingRevision = receipt?.revision;
   appState.editingReceiptHasImage = Boolean(receipt?.hasAttachment ?? receipt?.hasImage);
   const hasAttachment = Boolean(receipt?.hasAttachment ?? receipt?.hasImage);
@@ -654,7 +703,7 @@ async function deleteReceipt(receipt) {
   }
 }
 
-async function uploadReceiptImageFile(file, receiptId, onProgress) {
+async function uploadReceiptImageFile(file, receiptId, organizationUnitId, onProgress) {
   const maxBytes = 15 * 1024 * 1024;
   const supportedExtensions = [".jpg", ".jpeg", ".png", ".webp", ".gif", ".pdf", ".doc", ".docx", ".xls", ".xlsx", ".ppt", ".pptx", ".txt", ".csv"];
   const extension = `.${file.name.split(".").at(-1)}`.toLowerCase();
@@ -662,7 +711,7 @@ async function uploadReceiptImageFile(file, receiptId, onProgress) {
   if (!supportedExtensions.includes(extension)) {
     throw new Error("Choose an image, PDF, Word, Excel, PowerPoint, TXT, or CSV file.");
   }
-  const result = await transfers.send(file, "receipts", receiptId, onProgress);
+  const result = await transfers.send(file, "receipts", receiptId, onProgress, organizationUnitId);
   return { imageUploadToken:result.uploadToken, imageFileId:result.fileId };
 }
 
@@ -674,14 +723,16 @@ receiptForm.addEventListener("submit", async (event) => {
   const editingHasImage = appState.editingReceiptHasImage;
   const revision = appState.editingRevision;
   let pendingImageUpload = null;
-  button.disabled = true;
+  receiptForm.setAttribute("aria-busy", "true");
+  updateEntryControls(receiptUnit);
   button.textContent = editingId ? "Updating receipt…" : "Saving receipt…";
   showMessage(formMessage, "");
   try {
     const payload = collectReceiptPayload();
+    if (!editingId) payload.organizationUnitId = Number(receiptUnit.value);
     if (receiptImageInput.files?.[0]) {
       const file = receiptImageInput.files[0];
-      pendingImageUpload = await uploadReceiptImageFile(file, editingId, (percent) => {
+      pendingImageUpload = await uploadReceiptImageFile(file, editingId, payload.organizationUnitId, (percent) => {
         button.textContent = `Uploading attachment (${percent}%)…`;
       });
       Object.assign(payload, pendingImageUpload);
@@ -708,8 +759,10 @@ receiptForm.addEventListener("submit", async (event) => {
     await synchronize("receipts", editingId || result.id);
   } catch (error) {
     showMessage(formMessage,error.message,true);
+    if (error.status === 403 && !editingId) loadEntryUnits();
   } finally {
-    button.disabled = false;
+    receiptForm.removeAttribute("aria-busy");
+    updateEntryControls(receiptUnit);
     if (button.textContent.includes("…")) button.textContent = editingId ? "Update receipt" : "Save receipt";
   }
 });
@@ -853,14 +906,14 @@ async function deleteVisitation(visit) {
   }
 }
 
-async function uploadVisitationImageFile(file, onProgress) {
+async function uploadVisitationImageFile(file, organizationUnitId, onProgress) {
   const supportedExtensions = [".jpg", ".jpeg", ".png", ".webp", ".gif", ".heic"];
   const extension = `.${file.name.split(".").at(-1)}`.toLowerCase();
   if (file.size > 15 * 1024 * 1024) throw new Error("Client visitation images must be 15 MB or smaller.");
   if (!supportedExtensions.includes(extension)) {
     throw new Error("Choose JPG, JPEG, PNG, WebP, GIF, or HEIC images.");
   }
-  return transfers.send(file, "visitations", null, onProgress);
+  return transfers.send(file, "visitations", null, onProgress, organizationUnitId);
 }
 
 visitationForm.addEventListener("submit", async (event) => {
@@ -869,18 +922,20 @@ visitationForm.addEventListener("submit", async (event) => {
   if (button.disabled) return;
   const files = Array.from(visitationImageInput.files || []);
   const pendingUploads = [];
-  button.disabled = true;
+  const organizationUnitId = Number(visitationUnit.value);
+  visitationForm.setAttribute("aria-busy", "true");
+  updateEntryControls(visitationUnit);
   showMessage(visitationFormMessage, "");
   try {
     if (!files.length || files.length > 10) throw new Error("Choose between 1 and 10 proof images.");
     for (let index = 0; index < files.length; index += 1) {
       const file = files[index];
       showMessage(visitationUploadSummary, `Uploading image ${index + 1} of ${files.length}…`);
-      pendingUploads.push(await uploadVisitationImageFile(file, (percent) => {
+      pendingUploads.push(await uploadVisitationImageFile(file, organizationUnitId, (percent) => {
         showMessage(visitationUploadSummary, `Uploading image ${index + 1} of ${files.length} (${percent}%)…`);
       }));
     }
-    const result = await submission("/api/visitations","POST",{attachments:pendingUploads});
+    const result = await submission("/api/visitations","POST",{organizationUnitId, attachments:pendingUploads});
     files.forEach(file => transfers.forget(file));
     visitationForm.reset();
     showMessage(visitationUploadSummary, "");
@@ -888,9 +943,10 @@ visitationForm.addEventListener("submit", async (event) => {
     await synchronize("visitations",result.id);
   } catch (error) {
     showMessage(visitationFormMessage,error.message,true);
-
+    if (error.status === 403) loadEntryUnits();
   } finally {
-    button.disabled = false;
+    visitationForm.removeAttribute("aria-busy");
+    updateEntryControls(visitationUnit);
     showMessage(visitationUploadSummary, "");
   }
 });
@@ -899,7 +955,10 @@ async function loadVisitationData() {
   await loadVisitations();
 }
 
-document.querySelector("#visitation-refresh-button").addEventListener("click", () => loadVisitationData());
+document.querySelector("#visitation-refresh-button").addEventListener("click", () => {
+  loadEntryUnits();
+  loadVisitationData();
+});
 visitationAreaFilter.addEventListener("change", updateVisitationBranchOptions);
 visitationFilterForm.addEventListener("submit", async (event) => {
   event.preventDefault();
@@ -1039,7 +1098,7 @@ function updateEnteredByOptions() {
 document.querySelector("#filter-group").addEventListener("change", updateEnteredByOptions);
 
 async function loadWorkspaceData() {
-  const [particularsResponse, {fields}] = await Promise.all([api("/api/particulars"),api("/api/fields")]);
+  const [particularsResponse, {fields}] = await Promise.all([api("/api/particulars"), api("/api/fields"), loadEntryUnits()]);
   appState.particulars = particularsResponse.particulars;
   renderParticularsSelect();
   appState.fields = fields;
@@ -1125,7 +1184,10 @@ document.querySelector("#preview-filters").addEventListener("click", async () =>
   }
 });
 
-document.querySelector("#refresh-button").addEventListener("click", () => loadReceipts(userHas("receipts:export")));
+document.querySelector("#refresh-button").addEventListener("click", () => {
+  loadEntryUnits();
+  loadReceipts(userHas("receipts:export"));
+});
 
 function showAdminPanes() {
   if (!appState.user) return;
